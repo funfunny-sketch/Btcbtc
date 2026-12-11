@@ -1,0 +1,105 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Bitcoin Futures Lab</title>
+<script src="https://s3.tradingview.com/tv.js"></script>
+<style>
+:root{--bg:#0b1020;--panel:#121a2d;--panel2:#17223a;--line:#283652;--text:#edf3ff;--muted:#9eacc7;--green:#25c58a;--red:#ff6375;--blue:#74a7ff;--gold:#e6bc68}
+*{box-sizing:border-box}body{margin:0;background:linear-gradient(145deg,#0b1020,#101b31);color:var(--text);font-family:system-ui,-apple-system,Segoe UI,Tahoma,Arial,sans-serif}
+header{padding:22px 4vw;border-bottom:1px solid var(--line);display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
+h1{font-size:clamp(22px,3vw,32px);margin:0}h2{font-size:18px;margin:0 0 14px}.sub{color:var(--muted);font-size:13px;margin-top:5px}
+.wrap{max-width:1440px;margin:auto;padding:22px 4vw 50px}.row{display:grid;grid-template-columns:repeat(12,1fr);gap:14px;margin-bottom:14px}.card{background:rgba(18,26,45,.94);border:1px solid var(--line);border-radius:16px;padding:17px;min-width:0}
+.c3{grid-column:span 3}.c4{grid-column:span 4}.c5{grid-column:span 5}.c6{grid-column:span 6}.c7{grid-column:span 7}.c8{grid-column:span 8}.c12{grid-column:span 12}
+.kicker{color:var(--muted);font-size:12px}.value{font-size:26px;font-weight:750;letter-spacing:-.5px;margin-top:7px}.green{color:var(--green)}.red{color:var(--red)}.gold{color:var(--gold)}
+.pill{display:inline-flex;align-items:center;gap:6px;border:1px solid var(--line);border-radius:999px;padding:6px 10px;font-size:12px;color:var(--muted)}
+.dot{width:7px;height:7px;border-radius:50%;background:var(--green);display:inline-block}.btn{border:1px solid #3b527c;background:#1d3155;color:#fff;border-radius:10px;padding:10px 14px;cursor:pointer;font-weight:650}.btn:hover{filter:brightness(1.15)}.btn.secondary{background:#18243b}.controls{display:flex;gap:9px;flex-wrap:wrap;align-items:end}
+label{display:block;color:var(--muted);font-size:12px;margin-bottom:6px}input,select{width:100%;background:#0c1426;color:var(--text);border:1px solid var(--line);border-radius:9px;padding:10px}
+.field{min-width:115px;flex:1}.chart{height:400px;border-radius:10px;overflow:hidden;background:#0c1426}.chart iframe{width:100%;height:100%;border:0}
+.metric{display:flex;justify-content:space-between;padding:9px 0;border-bottom:1px solid #24304a;font-size:13px}.metric:last-child{border-bottom:0}
+.notice{background:#30291a;border:1px solid #66562d;color:#f6d998;padding:12px 14px;border-radius:12px;font-size:13px;line-height:1.7}
+.signal{padding:14px;border-radius:12px;background:#0d1729;border:1px solid var(--line);margin-bottom:10px}
+.small{font-size:12px;color:var(--muted);line-height:1.7}#status{font-size:12px;color:var(--muted)}table{width:100%;border-collapse:collapse;font-size:13px}td,th{text-align:right;padding:10px;border-bottom:1px solid var(--line)}th{color:var(--muted);font-weight:500}
+@media(max-width:900px){.c3,.c4,.c5,.c6,.c7,.c8{grid-column:span 12}.chart{height:330px}.value{font-size:23px}}
+</style></head>
+<body>
+<header><div><h1>Bitcoin Futures Lab <span style="color:var(--blue)">₿</span></h1><div class="sub">مختبر تحليل BTCUSDT Futures · بيانات سوق + اختبار استراتيجيات · بدون تنفيذ صفقات</div></div><div class="controls"><span class="pill"><span class="dot"></span> سوق Bybit Futures</span><span class="pill" id="wsstate">جاري الاتصال بالسوق...</span></div></header>
+<main class="wrap">
+<div class="notice" style="margin-bottom:15px"><b>تنبيه:</b> إشارات تجريبية وليست توصيات مضمونة. لا يوجد تعلّم ذاتي يضمن تحسّن الدقة. هذا التطبيق يقيس الأداء ويختبر الاستراتيجيات، ولا يرسل أوامر إلى حساب Bybit. لا تدخل مفاتيح Bybit في هذا التطبيق.</div>
+<div class="row">
+<div class="card c3"><div class="kicker">السعر الحالي · BTCUSDT</div><div class="value" id="price">—</div><div class="sub" id="priceTime">بانتظار بيانات Bybit</div></div>
+<div class="card c3"><div class="kicker">الإشارة التجريبية</div><div class="value" id="signal">—</div><div class="sub" id="signalReason">تُحسب بعد تحميل الشموع</div></div>
+<div class="card c3"><div class="kicker">ATR (1m)</div><div class="value" id="atr">—</div><div class="sub">مقياس تقريبي للتقلب</div></div>
+<div class="card c3"><div class="kicker">تحديث البيانات</div><div class="value" style="font-size:19px" id="updated">—</div><div class="sub">السعر من Bybit، والشموع تُحدّث دورياً</div></div>
+</div>
+<div class="row">
+<div class="card c8"><h2>الرسم البياني · TradingView</h2><div class="chart" id="tvchart"></div><div class="small">الرسم من أداة TradingView المضمنة. مصدر الشموع المستخدمة في الحساب والاختبار هو Bybit Linear Futures، وليس واجهة بيانات خاصة بـ TradingView.</div></div>
+<div class="card c4"><h2>مراقبة المؤشرات</h2><div class="metric"><span>EMA 9 / EMA 21</span><b id="ema">—</b></div><div class="metric"><span>VWAP التقريبي للجلسة المحملة</span><b id="vwap">—</b></div><div class="metric"><span>آخر شمعة مغلقة</span><b id="lastcandle">—</b></div><div class="metric"><span>حالة CoinGlass</span><b id="cgstate" class="gold">غير مهيأ</b></div><button class="btn secondary" style="margin-top:12px;width:100%" onclick="loadCoinGlass()">جلب بيانات CoinGlass</button><div id="cgresult" class="small" style="margin-top:8px">اختياري: يتطلب مفتاح API على الخادم.</div></div>
+</div>
+<div class="row">
+<div class="card c6"><h2>حاسبة حجم الصفقة ووقف الخسارة</h2><div class="controls">
+<div class="field"><label>رأس المال (USDT)</label><input id="capital" type="number" value="1000" min="1"></div>
+<div class="field"><label>المخاطرة %</label><input id="risk" type="number" value="0.5" step="0.1" min="0.1" max="2"></div>
+<div class="field"><label>سعر الدخول</label><input id="entry" type="number" placeholder="يُملأ من السعر"></div>
+<div class="field"><label>وقف الخسارة</label><input id="stop" type="number"></div>
+<div class="field"><label>رافعة (للمعلومة)</label><select id="lev"><option>2</option><option selected>5</option><option>10</option><option>20</option></select></div>
+</div><button class="btn" style="margin-top:12px" onclick="calcSize()">احسب الحجم</button><div id="sizeResult" class="signal" style="margin-top:12px">أدخل الدخول والوقف ثم احسب.</div><div class="small">حجم الصفقة مبني على الخسارة المخططة عند الوقف. الرافعة لا تقلل مخاطر حركة السعر، وقد تتجاوز الخسارة المخططة عند الانزلاق أو فجوات التنفيذ.</div></div>
+<div class="card c6"><h2>اختبار تاريخي مبسط</h2><div class="controls">
+<div class="field"><label>الإطار</label><select id="interval"><option value="1m" selected>1 دقيقة</option><option value="5m">5 دقائق</option><option value="15m">15 دقيقة</option></select></div>
+<div class="field"><label>عدد الشموع</label><select id="limit"><option value="300">300</option><option value="500">500</option><option value="1000" selected>1000</option></select></div>
+<div class="field"><label>رسوم لكل جهة %</label><input id="fee" type="number" value="0.05" step="0.01"></div>
+<div class="field"><label>انزلاق لكل جهة %</label><input id="slip" type="number" value="0.02" step="0.01"></div>
+</div><button class="btn" style="margin-top:12px" onclick="runBacktest()">تحميل الشموع وتشغيل الاختبار</button><div id="btresult" style="margin-top:12px"><div class="small">استراتيجية تقاطع EMA 9/21 توضيحية. النتائج تقريبية ولا تحاكي دفتر الأوامر أو التمويل أو التصفية.</div></div></div>
+</div>
+<div class="row"><div class="card c12"><h2>سجل الإشارات والأداء</h2><div class="small" id="log">لم تُسجّل إشارات بعد. لا يتم حفظ بيانات حساسة في الخادم.</div><table><thead><tr><th>الوقت</th><th>الإشارة</th><th>السعر</th><th>السبب</th></tr></thead><tbody id="signalslog"></tbody></table></div></div>
+<div class="small">النسخة الأولية · بيانات عامة · لأغراض البحث والتعليم فقط · راجع README للتشغيل والنشر والتقييم الدوري.</div>
+</main>
+<script>
+const $=id=>document.getElementById(id);
+let candles=[], currentPrice=null, ws=null, lastSignal="", signalRows=[];
+const fmt=n=>Number.isFinite(Number(n))?Number(n).toLocaleString('en-US',{maximumFractionDigits:2}):'—';
+function setPrice(p){currentPrice=Number(p);$('price').textContent=fmt(p)+' USDT';$('priceTime').textContent='آخر تحديث: '+new Date().toLocaleTimeString('ar');$('updated').textContent=new Date().toLocaleTimeString('ar');if(!$('entry').value)$('entry').value=Number(p).toFixed(2);}
+async function getKlines(interval='1m',limit=1000){const r=await fetch(`/api/klines?interval=${interval}&limit=${limit}`);if(!r.ok)throw new Error(await r.text());return await r.json();}
+function ema(vals,span){let a=2/(span+1),out=[];vals.forEach((v,i)=>out.push(i? v*a+out[i-1]*(1-a):v));return out;}
+function calcAtr(cs,n=14){if(cs.length<n+1)return null;let tr=[];for(let i=1;i<cs.length;i++)tr.push(Math.max(cs[i].high-cs[i].low,Math.abs(cs[i].high-cs[i-1].close),Math.abs(cs[i].low-cs[i-1].close)));return tr.slice(-n).reduce((a,b)=>a+b,0)/Math.min(n,tr.length);}
+function vwap(cs){let num=0,den=0;cs.forEach(c=>{let p=(c.high+c.low+c.close)/3;num+=p*c.volume;den+=c.volume});return den?num/den:null;}
+function analyze(cs){if(cs.length<30)return;const closes=cs.map(c=>c.close),e9=ema(closes,9),e21=ema(closes,21),vw=vwap(cs),at=calcAtr(cs),last=closes.at(-1);let s='انتظار';if(e9.at(-1)>e21.at(-1)&&last>vw)s='ميل صاعد';else if(e9.at(-1)<e21.at(-1)&&last<vw)s='ميل هابط';$('signal').textContent=s;$('signal').className='value '+(s==='ميل صاعد'?'green':s==='ميل هابط'?'red':'gold');$('signalReason').textContent='فلتر EMA 9/21 + VWAP؛ ليست إشارة دخول مستقلة';$('ema').textContent=fmt(e9.at(-1))+' / '+fmt(e21.at(-1));$('vwap').textContent=fmt(vw);$('atr').textContent=at?fmt(at):'—';$('lastcandle').textContent=new Date(cs.at(-1).time*1000).toLocaleTimeString('ar');if(s!==lastSignal){lastSignal=s;signalRows.unshift({t:new Date().toLocaleTimeString('ar'),s,p:last,reason:'EMA/VWAP'});signalRows=signalRows.slice(0,10);$('signalslog').innerHTML=signalRows.map(x=>`<tr><td>${x.t}</td><td>${x.s}</td><td>${fmt(x.p)}</td><td>${x.reason}</td></tr>`).join('');}}
+async function refreshCandles(){try{candles=await getKlines('1m',500);analyze(candles);}catch(e){$('log').textContent='تعذر تحميل الشموع: '+e.message;}}
+function connectWS(){
+  try {
+    ws = new WebSocket('wss://stream.bybit.com/v5/public/linear');
+    ws.onopen = () => {
+      $('wsstate').textContent = 'السعر الحي متصل · Bybit';
+      ws.send(JSON.stringify({ op: 'subscribe', args: ['tickers.BTCUSDT'] }));
+    };
+    ws.onmessage = e => {
+      const msg = JSON.parse(e.data);
+      const d = msg && msg.data;
+      if (d && d.lastPrice) setPrice(d.lastPrice);
+    };
+    ws.onerror = () => { $('wsstate').textContent = 'مشكلة اتصال Bybit؛ استخدام تحديث REST'; };
+    ws.onclose = () => {
+      $('wsstate').textContent = 'انقطع اتصال Bybit؛ إعادة المحاولة';
+      setTimeout(connectWS, 3000);
+    };
+  } catch(e) {
+    $('wsstate').textContent = 'تحديث السعر عبر REST';
+  }
+}
+function calcSize(){let cap=+$('capital').value,risk=+$('risk').value/100,entry=+$('entry').value,stop=+$('stop').value,lev=+$('lev').value;if(!(cap>0&&entry>0&&stop>0&&entry!==stop)){ $('sizeResult').textContent='تأكد من صحة رأس المال والدخول والوقف.';return;}let riskUsd=cap*risk,dist=Math.abs(entry-stop),qty=riskUsd/dist,notional=qty*entry,margin=notional/lev;let fee=notional*(+$('fee').value||.05)/100*2;let slip=notional*(+$('slip').value||.02)/100*2;$('sizeResult').innerHTML=`<div class="metric"><span>المخاطرة المخططة</span><b>${fmt(riskUsd)} USDT</b></div><div class="metric"><span>حجم BTC التقريبي</span><b>${qty.toFixed(5)} BTC</b></div><div class="metric"><span>القيمة الاسمية</span><b>${fmt(notional)} USDT</b></div><div class="metric"><span>هامش تقريبي عند ${lev}x</span><b>${fmt(margin)} USDT</b></div><div class="metric"><span>رسوم دخول+خروج تقديرية</span><b>${fmt(fee)} USDT</b></div><div class="metric"><span>انزلاق افتراضي دخول+خروج</span><b>${fmt(slip)} USDT</b></div><div class="small">المخاطرة لا تشمل الانزلاق عند الوقف، التمويل، أو قواعد الهامش والصيانة.</div>`;}
+async function runBacktest(){let interval=$('interval').value,limit=+$('limit').value,fee=(+$('fee').value||0)/100,slip=(+$('slip').value||0)/100;$('btresult').textContent='جاري تحميل البيانات...';try{let cs=await getKlines(interval,limit);if(cs.length<40)throw Error('بيانات غير كافية');let cl=cs.map(x=>x.close),e9=ema(cl,9),e21=ema(cl,21),pos=0,entry=0,trades=[],equity=1,peak=1,maxdd=0,turns=0;for(let i=22;i<cs.length;i++){let sig=e9[i]>e21[i]?1:-1;let next=cs[i].close;let ret=pos?pos*(next-entry)/entry:0;if(pos&&sig!==pos){let net=ret-(fee+slip)*2;trades.push(net);equity*=1+net;peak=Math.max(peak,equity);maxdd=Math.min(maxdd,equity/peak-1);pos=0;turns++;}if(!pos){pos=sig;entry=next;}}if(pos){let net=pos*(cs.at(-1).close-entry)/entry-(fee+slip)*2;trades.push(net);equity*=1+net;peak=Math.max(peak,equity);maxdd=Math.min(maxdd,equity/peak-1);}let wins=trades.filter(x=>x>0).length,net=(equity-1)*100,avg=trades.length?trades.reduce((a,b)=>a+b,0)/trades.length*100:0;$('btresult').innerHTML=`<div class="metric"><span>صافي العائد التقريبي</span><b class="${net>=0?'green':'red'}">${net.toFixed(2)}%</b></div><div class="metric"><span>عدد الصفقات/التحولات</span><b>${trades.length}</b></div><div class="metric"><span>نسبة الصفقات الرابحة</span><b>${trades.length?(wins/trades.length*100).toFixed(1):0}%</b></div><div class="metric"><span>متوسط العائد لكل صفقة</span><b>${avg.toFixed(3)}%</b></div><div class="metric"><span>أقصى تراجع محسوب</span><b class="red">${(maxdd*100).toFixed(2)}%</b></div><div class="small">الفترة: ${new Date(cs[0].time*1000).toLocaleString('ar')} — ${new Date(cs.at(-1).time*1000).toLocaleString('ar')}. النموذج مبسط: EMA 9/21، تنفيذ تقريبي عند الإغلاق، لا يتضمن وقف ATR أو التمويل أو التصفية أو دفتر الأوامر؛ لا تعتبره دليلاً على ربحية مستقبلية.</div>`;}catch(e){$('btresult').textContent='فشل الاختبار: '+e.message;}}
+async function loadCoinGlass(){ $('cgstate').textContent='جارٍ الجلب...';try{let r=await fetch('/api/coinglass/open-interest');let d=await r.json();if(!r.ok)throw Error(d.detail||'فشل الطلب');$('cgstate').textContent='تم الاستلام';$('cgresult').textContent=JSON.stringify(d).slice(0,700);}catch(e){$('cgstate').textContent='غير متاح';$('cgresult').textContent=e.message;}}
+function initTV(){if(window.TradingView){new TradingView.widget({autosize:true,symbol:'BYBIT:BTCUSDT.P',interval:'1',timezone:'Asia/Dubai',theme:'dark',style:'1',locale:'ar_AE',enable_publishing:false,hide_top_toolbar:false,hide_legend:false,save_image:false,container_id:'tvchart'});}else{$('tvchart').innerHTML='<div style="padding:20px">تعذر تحميل أداة الرسم البياني من TradingView. تحقق من اتصال الإنترنت.</div>';}}
+async function refreshTicker(){
+  try {
+    const r = await fetch('/api/ticker');
+    if (!r.ok) throw new Error(await r.text());
+    const d = await r.json();
+    if (d.price) setPrice(d.price);
+  } catch(e) {
+    $('wsstate').textContent = 'تعذر تحديث السعر؛ تحقق من اتصال الخادم';
+  }
+}
+refreshCandles();connectWS();refreshTicker();initTV();
+setInterval(refreshCandles,15000);setInterval(refreshTicker,5000);
+</script></body></html>
