@@ -2,8 +2,7 @@ services:
   - type: web
     name: bitcoin-futures-lab
     runtime: python
+    region: singapore   # Bybit blocks some regions (e.g. US); Singapore/Frankfurt work
+    plan: free
     buildCommand: pip install -r requirements.txt
     startCommand: uvicorn app:app --host 0.0.0.0 --port $PORT
-    envVars:
-      - key: COINGLASS_API_KEY
-        sync: false
