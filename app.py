@@ -145,8 +145,12 @@ async def live_loop():
                         lv = STATES[p["h"]]["live"]
                         lv["total"] += 1
                         lv["hits"] += 1 if hit else 0
-                        lv["recent"].insert(0, {"t": p["made"], "dir": p["dir"], "entry": p["entry"], "result": res, "hit": hit})
-                        del lv["recent"][8:]
+                        gross = p["dir"] * (res / p["entry"] - 1) * 100
+                        lv["recent"].insert(0, {
+                            "t": p["made"], "dir": p["dir"], "entry": p["entry"], "result": res, "hit": hit,
+                            "gross_pct": round(gross, 4), "net_pct": round(gross - model.ROUND_TRIP_COST * 100, 4),
+                        })
+                        del lv["recent"][10:]
                     elif due_open > last["time"]:
                         still.append(p)
                 pending = still
@@ -295,6 +299,6 @@ async def forecast(horizon: int = Query(15)):
 @app.get("/api/model")
 def model_status():
     return {
-        str(h): {k: s[k] for k in ("params", "status", "metrics", "updated", "events", "live")}
+        str(h): {k: s[k] for k in ("params", "status", "metrics", "updated", "events", "approvals", "live")}
         for h, s in STATES.items()
     }

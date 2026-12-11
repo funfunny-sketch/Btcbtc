@@ -37,10 +37,14 @@ label{display:block;color:var(--muted);font-size:12px;margin-bottom:6px}input,se
 </div>
 <div class="row">
 <div class="card c7"><h2>التنبؤ بالاتجاه · BTCUSDT</h2>
-<div class="seg" id="hz"><button data-h="5">5 دقائق</button><button data-h="15" class="on">15 دقيقة</button><button data-h="30">نصف ساعة</button></div>
+<div class="seg" id="hz"><button data-h="1">دقيقة</button><button data-h="5">5 دقائق</button><button data-h="15" class="on">15 دقيقة</button><button data-h="30">نصف ساعة</button></div>
 <div id="fc" style="margin-top:12px"><div class="small">جاري حساب التنبؤ...</div></div>
 <div class="small" style="margin-top:8px">تنبؤ إحصائي تجريبي وليس توصية ولا ضماناً. الاتجاه على فترات قصيرة قريب من الصدفة، والاحتمال المعروض هو الدقة المقاسة خارج العينة بعد تقليلها نحو 50%.</div></div>
 <div class="card c5"><h2>تطوير النموذج التلقائي</h2><div id="mdl"><div class="small">بانتظار أول تقييم...</div></div><div class="small" style="margin-top:8px">كل 20 دقيقة يُختبر النموذج على فترات تدريب/تحقق/اختبار منفصلة زمنياً، ولا يُطبَّق أي تعديل إلا إذا اجتاز الاختبار وتفوق على النموذج الحالي. وإلا يبقى النموذج كما هو.</div></div>
+</div>
+<div class="row">
+<div class="card c5"><h2>سجل التحديثات المعتمدة</h2><div id="apr"><div class="small">لا اعتمادات بعد.</div></div><div class="small" style="margin-top:8px">لا يظهر هنا إلا تحديث اجتاز اختبار خارج العينة وطُبّق فعلاً، مع تاريخ الاعتماد ودقته. المرفوضة تظهر في قائمة «تطوير النموذج» أعلاه.</div></div>
+<div class="card c7"><h2>آخر 10 تنبؤات متحققة</h2><div id="lastp"><div class="small">لا تنبؤات متحققة بعد؛ تظهر هنا بعد انقضاء فترة كل تنبؤ.</div></div><div class="small" style="margin-top:8px">الربح = اتجاه التنبؤ × تغير السعر الفعلي. «بعد الرسوم» يخصم رسوماً وانزلاقاً افتراضياً 0.14% ذهاباً وإياباً. تُحفظ في ذاكرة الخادم فقط وتُصفَّر عند إعادة التشغيل.</div></div>
 </div>
 <div class="row">
 <div class="card c8"><h2>الرسم البياني · TradingView</h2><div class="chart" id="tvchart"></div><div class="small">الرسم من أداة TradingView المضمنة. مصدر الشموع المستخدمة في الحساب والاختبار هو Bybit Linear Futures، وليس واجهة بيانات خاصة بـ TradingView.</div></div>
@@ -108,7 +112,7 @@ async function loadForecast(){
     const cls=d.direction>0?'green':d.direction<0?'red':'gold';
     const up=Math.round(d.prob_up*100),live=d.live||{hits:0,total:0};
     const m=d.metrics||{},t=m.test||{};
-    $('fc').innerHTML=`<div class="kicker">خلال ${HZ===30?'نصف ساعة':HZ+' دقيقة'} القادمة</div><div class="big ${cls}">${d.label}</div>
+    $('fc').innerHTML=`<div class="kicker">خلال ${HZ===30?'نصف ساعة':HZ===1?'دقيقة':HZ+' دقائق'} القادمة</div><div class="big ${cls}">${d.label}</div>
 <div class="metric"><span>الاحتمال</span><b>صعود ${up}% · هبوط ${100-up}%</b></div><div class="bar"><i style="width:${up}%"></i></div>
 <div class="metric"><span>مستوى الثقة</span><b>${d.confidence}</b></div>
 <div class="metric"><span>السعر عند الحساب</span><b>${fmt(d.entry)}</b></div>
@@ -121,6 +125,15 @@ async function loadForecast(){
 <div class="metric"><span>المعاملات</span><b>EMA ${p.fast}/${p.slow} · نظرة ${p.lookback} · ${p.mode==='trend'?'اتجاه':'ارتداد'} · عتبة ${p.theta}</b></div>
 <div class="metric"><span>آخر تقييم</span><b>${d.updated?new Date(d.updated).toLocaleTimeString('ar'):'—'}</b></div>
 ${(d.events||[]).map(e=>`<div class="ev"><b>${({applied:'طُبّق',confirmed:'تأكد',rejected:'رُفض',kept:'بقي',skipped:'تخطّى'})[e.result]||e.result}</b> · ${new Date(e.t).toLocaleTimeString('ar')} · ${e.note}</div>`).join('')}`;
+
+    const dt=x=>new Date(x).toLocaleString('ar',{dateStyle:'short',timeStyle:'short'});
+    const ap=d.approvals||[];
+    $('apr').innerHTML=ap.length?ap.map(a=>`<div class="ev"><b>${dt(a.t)}</b><br>EMA ${a.params.fast}/${a.params.slow} · نظرة ${a.params.lookback} · ${a.params.mode==='trend'?'اتجاه':'ارتداد'} · عتبة ${a.params.theta}<br>دقة خارج العينة <b class="green">${(a.test_acc*100).toFixed(1)}%</b> (${a.test_trades} إشارة) · تحقق ${(a.val_acc*100).toFixed(1)}%</div>`).join(''):'<div class="small">لا تحديث معتمد لهذه الفترة بعد؛ النموذج الأساسي مستخدم.</div>';
+    const rc=live.recent||[];
+    if(rc.length){const hits=rc.filter(x=>x.hit).length,g=rc.reduce((a,x)=>a+x.gross_pct,0),n=rc.reduce((a,x)=>a+x.net_pct,0);
+      $('lastp').innerHTML=`<div class="metric"><span>نجح</span><b>${hits} من ${rc.length} (${(hits/rc.length*100).toFixed(0)}%)</b></div><div class="metric"><span>مجموع الربح قبل الرسوم</span><b class="${g>=0?'green':'red'}">${pct(g,3)}</b></div><div class="metric"><span>مجموع الربح بعد الرسوم</span><b class="${n>=0?'green':'red'}">${pct(n,3)}</b></div>
+<table><thead><tr><th>الوقت</th><th>التنبؤ</th><th>الدخول</th><th>النتيجة</th><th>الربح</th><th>بعد الرسوم</th><th></th></tr></thead><tbody>${rc.map(x=>`<tr><td>${new Date(x.t*1000).toLocaleTimeString('ar')}</td><td class="${x.dir>0?'green':'red'}">${x.dir>0?'صعود':'هبوط'}</td><td>${fmt(x.entry)}</td><td>${fmt(x.result)}</td><td class="${x.gross_pct>=0?'green':'red'}">${pct(x.gross_pct,3)}</td><td class="${x.net_pct>=0?'green':'red'}">${pct(x.net_pct,3)}</td><td>${x.hit?'✅ نجح':'❌ فشل'}</td></tr>`).join('')}</tbody></table>`;}
+    else $('lastp').innerHTML='<div class="small">لا تنبؤات متحققة بعد لهذه الفترة؛ تظهر بعد انقضاء مدة كل تنبؤ.</div>';
   }catch(e){$('fc').innerHTML='<div class="small">تعذر حساب التنبؤ: '+e.message+'</div>';}
 }
 async function loadDerivatives(){

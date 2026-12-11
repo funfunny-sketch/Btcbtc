@@ -20,7 +20,7 @@ from __future__ import annotations
 import math
 from datetime import datetime, timezone
 
-HORIZONS = (5, 15, 30)
+HORIZONS = (1, 5, 15, 30)
 FEE_SLIP_SIDE = 0.0007            # 0.05% fee + 0.02% slippage per side
 ROUND_TRIP_COST = 2 * FEE_SLIP_SIDE
 WARMUP = 100                      # candles skipped so indicators are warmed up
@@ -156,6 +156,7 @@ def new_state(h):
         "dist": None,
         "updated": None,
         "events": [],
+        "approvals": [],
         "live": {"hits": 0, "total": 0, "recent": []},
     }
 
@@ -202,7 +203,14 @@ def evaluate_horizon(candles, h, state):
         beats = state["status"] != "accepted" or t["acc"] is None or t["acc"] >= cur_test_acc + BEAT_CURRENT_BY
         same = best == cur
         if passed and beats:
+            newly = (not same) or state["status"] != "accepted"
             state["params"], state["status"], state["metrics"] = best, "accepted", best_m
+            if newly:
+                state.setdefault("approvals", []).insert(0, {
+                    "t": _now(), "params": best,
+                    "val_acc": best_m["val"]["acc"], "test_acc": t["acc"], "test_trades": t["trades"],
+                })
+                del state["approvals"][30:]
             event = {
                 "t": _now(), "result": "applied" if not same else "confirmed",
                 "note": f"اجتاز الاختبار: دقة خارج العينة {t['acc']*100:.1f}% على {t['trades']} إشارة",
@@ -276,5 +284,6 @@ def forecast(candles, h, state, price=None):
         "updated": state.get("updated"),
         "live": state["live"],
         "events": state["events"][:6],
+        "approvals": state.get("approvals", [])[:10],
         "candle_time": ser.t[i],
     }
