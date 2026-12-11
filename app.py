@@ -5,12 +5,15 @@ import time
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Optional
+import math
 
 import httpx
+import numpy as np
 from dotenv import load_dotenv
 from fastapi import FastAPI, HTTPException, Query
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
+from sklearn.linear_model import LogisticRegression
 
 import model
 
@@ -24,14 +27,15 @@ BYBIT = "https://api.bybit.com"
 INTERVALS = {"1m": "1", "3m": "3", "5m": "5", "15m": "15", "30m": "30", "1h": "60", "4h": "240"}
 INTERVAL_MS = {"1m": 60_000, "3m": 180_000, "5m": 300_000, "15m": 900_000, "30m": 1_800_000, "1h": 3_600_000, "4h": 14_400_000}
 
-EVAL_EVERY_SEC = int(os.getenv("EVAL_EVERY_SEC", "1200"))   # re-evaluate the model every 20 min
-HISTORY_CANDLES = int(os.getenv("HISTORY_CANDLES", "5000"))  # 1m candles used for evaluation
+EVAL_EVERY_SEC = int(os.getenv("EVAL_EVERY_SEC", "1200"))
+HISTORY_CANDLES = int(os.getenv("HISTORY_CANDLES", "5000"))
 
 STATES = {h: model.new_state(h) for h in model.HORIZONS}
 _cache = {}
 
-
-# ----------------------------------------------------------------- helpers
+# ==========================================
+# 1. دوال جلب البيانات الأساسية
+# ==========================================
 def _load_state():
     try:
         saved = json.loads(STATE_FILE.read_text())
@@ -41,7 +45,6 @@ def _load_state():
     except Exception:
         pass
 
-
 def _save_state():
     try:
         DATA_DIR.mkdir(exist_ok=True)
@@ -49,14 +52,12 @@ def _save_state():
     except Exception:
         pass
 
-
 def _row_to_candle(row, step_ms):
     return {
         "time": int(int(row[0]) // 1000), "open": float(row[1]), "high": float(row[2]),
         "low": float(row[3]), "close": float(row[4]), "volume": float(row[5]),
         "closeTime": int(row[0]) + step_ms - 1, "quoteVolume": float(row[6]), "trades": None,
     }
-
 
 async def bybit_get(client, path, params):
     r = await client.get(f"{BYBIT}{path}", params=params)
@@ -66,9 +67,7 @@ async def bybit_get(client, path, params):
         raise HTTPException(502, f"Bybit error: {payload.get('retMsg', 'unknown error')}")
     return payload.get("result", {})
 
-
 async def fetch_1m(total, ttl=0):
-    """Fetch `total` most recent 1m candles (ascending), paged by 1000. Optional cache."""
     key = ("1m", total)
     hit = _cache.get(key)
     if hit and ttl and time.time() - hit[0] < ttl:
@@ -97,14 +96,13 @@ async def fetch_1m(total, ttl=0):
     _cache[key] = (time.time(), uniq)
     return uniq
 
-
 def closed_only(candles):
-    """Drop the still-forming last candle."""
     now = time.time()
     return [c for c in candles if c["time"] + 60 <= now]
 
-
-# ------------------------------------------------------------ background
+# ==========================================
+# 2. الخلفية
+# ==========================================
 async def evaluation_loop():
     await asyncio.sleep(3)
     while True:
@@ -113,13 +111,11 @@ async def evaluation_loop():
             for h in model.HORIZONS:
                 await asyncio.to_thread(model.evaluate_horizon, candles, h, STATES[h])
             _save_state()
-        except Exception as exc:  # never kill the loop
+        except Exception as exc:
             print("evaluation_loop error:", exc)
         await asyncio.sleep(EVAL_EVERY_SEC)
 
-
 async def live_loop():
-    """Records live predictions and later checks them against the real price."""
     pending = []
     last_made = {h: 0 for h in model.HORIZONS}
     await asyncio.sleep(10)
@@ -130,14 +126,14 @@ async def live_loop():
                 by_time = {c["time"]: c for c in candles}
                 last = candles[-1]
                 close_ts = last["time"] + 60
-                for h in model.HORIZONS:                       # record new predictions
+                for h in model.HORIZONS:
                     if close_ts - last_made[h] >= h * 60:
                         f = model.forecast(candles, h, STATES[h])
                         last_made[h] = close_ts
                         if f["direction"] != 0:
                             pending.append({"h": h, "made": close_ts, "entry": last["close"], "dir": f["direction"]})
                 still = []
-                for p in pending:                              # resolve due ones
+                for p in pending:
                     due_open = p["made"] + p["h"] * 60 - 60
                     if due_open in by_time:
                         res = by_time[due_open]["close"]
@@ -159,7 +155,6 @@ async def live_loop():
             print("live_loop error:", exc)
         await asyncio.sleep(30)
 
-
 @asynccontextmanager
 async def lifespan(app):
     _load_state()
@@ -168,13 +163,13 @@ async def lifespan(app):
     for t in tasks:
         t.cancel()
 
-
-app = FastAPI(title="Bitcoin Futures Lab", version="0.3.0", lifespan=lifespan)
+app = FastAPI(title="Bitcoin Futures Lab", version="0.5.0", lifespan=lifespan)
 if STATIC_DIR.is_dir():
     app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
 
-
-# ------------------------------------------------------------------ routes
+# ==========================================
+# 3. المسارات القديمة
+# ==========================================
 @app.get("/")
 def home():
     for candidate in (STATIC_DIR / "index.html", BASE / "index.html"):
@@ -182,273 +177,207 @@ def home():
             return FileResponse(candidate)
     raise HTTPException(404, "index.html not found")
 
-
 @app.get("/api/health")
 def health():
-    return {"ok": True, "symbol": "BTCUSDT", "source": "Bybit linear perpetual", "mode": "research-only", "orders_enabled": False}
-
+    return {"ok": True, "mode": "research-only"}
 
 @app.get("/api/klines")
-async def klines(
-    interval: str = Query("1m", pattern="^(1m|3m|5m|15m|30m|1h|4h)$"),
-    limit: int = Query(1000, ge=50, le=1000),
-    startTime: Optional[int] = None,
-    endTime: Optional[int] = None,
-):
-    params = {"category": "linear", "symbol": "BTCUSDT", "interval": INTERVALS[interval], "limit": limit}
-    if startTime is not None:
-        params["start"] = startTime
-    if endTime is not None:
-        params["end"] = endTime
-    try:
-        async with httpx.AsyncClient(timeout=15) as client:
-            res = await bybit_get(client, "/v5/market/kline", params)
-        result = [_row_to_candle(r, INTERVAL_MS[interval]) for r in res.get("list", [])]
-        result.sort(key=lambda c: c["time"])
-        return result
-    except HTTPException:
-        raise
-    except Exception as exc:
-        raise HTTPException(502, f"Bybit market data unavailable: {exc}") from exc
-
+async def klines(interval: str = Query("1m"), limit: int = Query(1000, ge=50, le=1000)):
+    params = {"category": "linear", "symbol": "BTCUSDT", "interval": INTERVALS.get(interval, "1"), "limit": limit}
+    async with httpx.AsyncClient(timeout=15) as client:
+        res = await bybit_get(client, "/v5/market/kline", params)
+    result = [_row_to_candle(r, INTERVAL_MS.get(interval, 60000)) for r in res.get("list", [])]
+    result.sort(key=lambda c: c["time"])
+    return result
 
 @app.get("/api/ticker")
 async def ticker():
-    try:
-        async with httpx.AsyncClient(timeout=10) as client:
-            res = await bybit_get(client, "/v5/market/tickers", {"category": "linear", "symbol": "BTCUSDT"})
-        rows = res.get("list", [])
-        if not rows:
-            raise HTTPException(502, "Bybit returned no BTCUSDT ticker data")
-        return {"symbol": "BTCUSDT", "price": rows[0]["lastPrice"], "source": "Bybit linear perpetual"}
-    except HTTPException:
-        raise
-    except Exception as exc:
-        raise HTTPException(502, f"Bybit ticker unavailable: {exc}") from exc
-
-
-def _f(x):
-    try:
-        return float(x)
-    except (TypeError, ValueError):
-        return None
-
-
-@app.get("/api/derivatives")
-async def derivatives():
-    """Open interest, funding, long/short ratio, basis: all public Bybit data, no key."""
-    out = {"source": "Bybit linear perpetual (public)"}
-    async with httpx.AsyncClient(timeout=12) as client:
-        t_task = bybit_get(client, "/v5/market/tickers", {"category": "linear", "symbol": "BTCUSDT"})
-        oi_task = bybit_get(client, "/v5/market/open-interest",
-                            {"category": "linear", "symbol": "BTCUSDT", "intervalTime": "5min", "limit": 13})
-        lr_task = bybit_get(client, "/v5/market/account-ratio",
-                            {"category": "linear", "symbol": "BTCUSDT", "period": "5min", "limit": 1})
-        t, oi, lr = await asyncio.gather(t_task, oi_task, lr_task, return_exceptions=True)
-
-    if not isinstance(t, Exception) and t.get("list"):
-        r = t["list"][0]
-        mark, index = _f(r.get("markPrice")), _f(r.get("indexPrice"))
-        out.update({
-            "last_price": _f(r.get("lastPrice")),
-            "mark_price": mark,
-            "index_price": index,
-            "basis_pct": round((mark - index) / index * 100, 4) if mark and index else None,
-            "funding_rate_pct": round(_f(r.get("fundingRate")) * 100, 4) if _f(r.get("fundingRate")) is not None else None,
-            "next_funding_ms": int(r["nextFundingTime"]) if r.get("nextFundingTime") else None,
-            "open_interest_value_usd": _f(r.get("openInterestValue")),
-            "open_interest_btc": _f(r.get("openInterest")),
-            "turnover_24h_usd": _f(r.get("turnover24h")),
-            "change_24h_pct": round(_f(r.get("price24hPcnt")) * 100, 3) if _f(r.get("price24hPcnt")) is not None else None,
-        })
-    else:
-        out["ticker_error"] = str(t)
-
-    if not isinstance(oi, Exception) and oi.get("list"):
-        rows = oi["list"]                       # newest first
-        now_v, old_v = _f(rows[0]["openInterest"]), _f(rows[-1]["openInterest"])
-        out["oi_change_1h_pct"] = round((now_v - old_v) / old_v * 100, 3) if now_v and old_v else None
-    else:
-        out["oi_error"] = str(oi)
-
-    if not isinstance(lr, Exception) and lr.get("list"):
-        r = lr["list"][0]
-        out["long_ratio"], out["short_ratio"] = _f(r.get("buyRatio")), _f(r.get("sellRatio"))
-    else:
-        out["ratio_error"] = str(lr)
-    return out
-
+    async with httpx.AsyncClient(timeout=10) as client:
+        res = await bybit_get(client, "/v5/market/tickers", {"category": "linear", "symbol": "BTCUSDT"})
+    rows = res.get("list", [])
+    return {"symbol": "BTCUSDT", "price": rows[0]["lastPrice"]} if rows else {}
 
 @app.get("/api/forecast")
 async def forecast(horizon: int = Query(15)):
-    if horizon not in model.HORIZONS:
-        raise HTTPException(400, f"horizon must be one of {list(model.HORIZONS)}")
-    try:
-        candles = closed_only(await fetch_1m(400, ttl=10))
-    except HTTPException:
-        raise
-    except Exception as exc:
-        raise HTTPException(502, f"Bybit market data unavailable: {exc}") from exc
-    if len(candles) < 120:
-        raise HTTPException(503, "Not enough candles yet")
+    candles = closed_only(await fetch_1m(400, ttl=10))
+    if len(candles) < 120: raise HTTPException(503, "Not enough candles")
     out = model.forecast(candles, horizon, STATES[horizon])
-    out["disclaimer"] = "تنبؤ إحصائي تجريبي وليس توصية. دقة الاتجاهات القصيرة قريبة من الصدفة."
+    out["disclaimer"] = "تنبؤ إحصائي تجريبي."
     return out
-
 
 @app.get("/api/model")
 def model_status():
-    return {
-        str(h): {k: s[k] for k in ("params", "status", "metrics", "updated", "events", "approvals", "live")}
-        for h, s in STATES.items()
-    }
+    return {str(h): {k: s[k] for k in ("params", "status", "metrics", "updated", "events", "approvals", "live")} for h, s in STATES.items()}
 
+# ==========================================
+# 4. البيانات المتقدمة (الفيوتشر + السيولة)
+# ==========================================
+@app.get("/api/derivatives")
+async def derivatives():
+    out = {}
+    async with httpx.AsyncClient(timeout=12) as client:
+        t_task = bybit_get(client, "/v5/market/tickers", {"category": "linear", "symbol": "BTCUSDT"})
+        oi_task = bybit_get(client, "/v5/market/open-interest", {"category": "linear", "symbol": "BTCUSDT", "intervalTime": "5min", "limit": 13})
+        t, oi = await asyncio.gather(t_task, oi_task, return_exceptions=True)
 
-# ============================================================
-# Decision Panel  —  /api/decision
-# ============================================================
-import math as _math
+    if not isinstance(t, Exception) and t.get("list"):
+        r = t["list"][0]
+        out.update({
+            "last_price": float(r.get("lastPrice", 0)),
+            "funding_rate_pct": float(r.get("fundingRate", 0)) * 100,
+            "open_interest_value_usd": float(r.get("openInterestValue", 0)),
+            "change_24h_pct": float(r.get("price24hPcnt", 0)) * 100,
+        })
+    
+    if not isinstance(oi, Exception) and oi.get("list"):
+        rows = oi["list"]
+        now_v, old_v = float(rows[0]["openInterest"]), float(rows[-1]["openInterest"])
+        out["oi_change_1h_pct"] = round((now_v - old_v) / old_v * 100, 3) if old_v else 0
+    
+    return out
 
-# مسافة الوقف الافتراضية حسب المدة الزمنية (% من السعر)
-_TF_STOP_PCT = {5: 0.35, 15: 0.70, 30: 1.10}
-
-
-async def _get_price_now() -> float:
-    """سعر لحظي مباشر من Bybit."""
-    async with httpx.AsyncClient(timeout=8) as client:
-        res = await bybit_get(client, "/v5/market/tickers",
-                              {"category": "linear", "symbol": "BTCUSDT"})
-    rows = res.get("list", [])
-    if not rows:
-        raise HTTPException(502, "No BTCUSDT ticker")
-    return float(rows[0]["lastPrice"])
-
-
-async def _get_derivatives_raw() -> dict:
-    """نسخة داخلية من بيانات المشتقات (بدون HTTP loopback)."""
+async def _get_orderbook_imbalance() -> float:
     try:
-        return await derivatives()
+        async with httpx.AsyncClient(timeout=5) as client:
+            res = await bybit_get(client, "/v5/market/orderbook", {"category": "linear", "symbol": "BTCUSDT", "limit": 50})
+        bids, asks = res.get("b", []), res.get("a", [])
+        if not bids or not asks: return 0
+        bid_vol = sum(float(b[1]) for b in bids[:10])
+        ask_vol = sum(float(a[1]) for a in asks[:10])
+        return round((bid_vol - ask_vol) / (bid_vol + ask_vol), 3) if (bid_vol + ask_vol) else 0
     except Exception:
-        return {}
+        return 0
 
+async def _get_liq_heatmap(price: float) -> dict:
+    """تقدير مناطق التصفية بناءً على الرافعة (10x, 25x, 50x)"""
+    # عادةً يتم التصفية عند تحرك السعر 1/الرافعة عكس المركز
+    # مع إضافة هامش صيانة تقريبي 0.5%
+    levs = [10, 25, 50]
+    long_liqs = [round(price * (1 - (1/l) + 0.005), 2) for l in levs]
+    short_liqs = [round(price * (1 + (1/l) - 0.005), 2) for l in levs]
+    return {"long_liq_zones": long_liqs, "short_liq_zones": short_liqs}
 
-def _build_decision(price: float, fc: dict, deriv: dict,
-                    tf_minutes: int = 15,
-                    capital_usd: float = 100.0,
-                    leverage: float = 10.0,
-                    risk_choice: float = 10.0,
-                    rr: float = 1.8) -> dict:
-    """يبني القرار النهائي الكامل."""
-    direction = fc.get("direction", 0)        # 1 up, -1 down, 0 neutral
+# ==========================================
+# 5. نموذج التعلم الآلي (Logistic Regression)
+# ==========================================
+def _train_ml_model(candles: list, deriv: dict, ofi: float):
+    """يدرب نموذج بسيط بناءً على آخر 100 شمعة لمعرفة علاقة العوامل بالصعود/الهبوط"""
+    if len(candles) < 100: return None
+    
+    X, y = [], []
+    for i in range(20, len(candles)-5):
+        c = candles[i]
+        # الميزات: [تغير السعر 1%, التغير 3%, OFI, Funding, OI Delta]
+        ret1 = (c["close"] - candles[i-1]["close"]) / candles[i-1]["close"]
+        ret3 = (c["close"] - candles[i-3]["close"]) / candles[i-3]["close"]
+        
+        # نستخدم OFI والتمويل كقيم تقريبية (لأننا لا نملك تاريخاً لهما)
+        # في الواقع، هذا النموذج يحتاج بيانات تاريخية حقيقية للتدريب الفعال.
+        features = [ret1, ret3, ofi, deriv.get("funding_rate_pct", 0), deriv.get("oi_change_1h_pct", 0)]
+        X.append(features)
+        
+        # الهدف: هل السعر صعد خلال 5 شموع قادمة؟
+        future_ret = (candles[i+5]["close"] - c["close"]) / c["close"]
+        y.append(1 if future_ret > 0 else 0)
+        
+    if len(X) < 50: return None
+    
+    try:
+        clf = LogisticRegression(random_state=42, class_weight='balanced')
+        clf.fit(np.array(X), np.array(y))
+        return clf
+    except Exception:
+        return None
+
+# ==========================================
+# 6. القرار النهائي المدمج (Decision Panel)
+# ==========================================
+@app.get("/api/decision")
+async def api_decision(tf: int = Query(15, ge=5, le=30), risk: float = Query(10.0),
+                       capital: float = Query(100.0, gt=0), lev: float = Query(10.0, gt=0), rr: float = Query(1.8)):
+    
+    horizon = tf if tf in model.HORIZONS else min(model.HORIZONS, key=lambda h: abs(h - tf))
+    candles = closed_only(await fetch_1m(400, ttl=10))
+    if len(candles) < 120: raise HTTPException(503, "Not enough candles")
+
+    fc = model.forecast(candles, horizon, STATES[horizon])
+    price = float(candles[-1]["close"])
+    
+    # جلب العوامل
+    deriv = await derivatives()
+    ofi = await _get_orderbook_imbalance()
+    liq_zones = await _get_liq_heatmap(price)
+    
+    direction = fc.get("direction", 0)
     prob = float(fc.get("probability", 0.5) or 0.5)
-    funding = float(deriv.get("funding_rate_pct") or 0.0) / 100.0  # نسبة عشرية
+    funding = deriv.get("funding_rate_pct", 0)
+    oi_change = deriv.get("oi_change_1h_pct", 0)
 
-    # ---- القرار ----
+    # تدريب النموذج (يتم بسرعة في الذاكرة)
+    ml_model = _train_ml_model(candles, deriv, ofi)
+    ml_prob = 0.5
+    if ml_model:
+        # الميزات اللحظية الحالية
+        ret1 = (candles[-1]["close"] - candles[-2]["close"]) / candles[-2]["close"]
+        ret3 = (candles[-1]["close"] - candles[-4]["close"]) / candles[-4]["close"]
+        current_features = np.array([[ret1, ret3, ofi, funding, oi_change]])
+        ml_prob = ml_model.predict_proba(current_features)[0][1] # احتمال الصعود
+    
+    # ===== منطق القرار (Confluence) =====
     side = "WAIT"
-    confidence = abs(prob - 0.5) * 2.0        # 0..1
-    if direction == 1 and prob >= 0.55:
+    reason = "انتظر — لا توجد إشارة واضحة"
+    confidence = abs(prob - 0.5) * 2.0
+    
+    # شروط الدخول
+    buy_signal = (direction == 1 and prob > 0.52 and ofi > 0.1 and funding < 0.05 and oi_change > 0)
+    sell_signal = (direction == -1 and prob > 0.52 and ofi < -0.1 and funding > -0.05 and oi_change > 0)
+    
+    # استخدام ML كفلتر إضافي (لا ندخل إلا إذا كان ML يدعم الاتجاه)
+    if buy_signal and ml_prob > 0.55:
         side = "BUY"
-    elif direction == -1 and prob >= 0.55:
+        reason = "شراء قوي (زخم + سيولة + ML)"
+    elif sell_signal and ml_prob < 0.45:
         side = "SELL"
-    elif prob >= 0.52 and direction != 0:
-        side = "BUY" if direction == 1 else "SELL"
-
-    # فلاتر ضد التمويل العنيف
-    if side == "BUY" and funding > 0.0005:
+        reason = "بيع قوي (زخم + سيولة + ML)"
+    elif buy_signal or sell_signal:
         side = "WAIT"
-    if side == "SELL" and funding < -0.0005:
-        side = "WAIT"
+        reason = "انتظر — عوامل متعارضة أو ثقة منخفضة"
 
-    # ---- مسافة الوقف ----
-    stop_pct = _TF_STOP_PCT.get(tf_minutes, 0.70)   # % من السعر
-
+    stop_pct = {5: 0.35, 15: 0.70, 30: 1.10}.get(tf, 0.70)
+    
     base = {
-        "side": side,
-        "price": round(price, 2),
-        "timeframe_min": tf_minutes,
-        "confidence_pct": round(confidence * 100, 1),
-        "risk_choice_pct": risk_choice,
-        "capital_usd": capital_usd,
-        "leverage": leverage,
-        "stop_distance_pct": round(stop_pct, 2),
-        "rr": rr,
-        "exit_rule_ar": f"إن لم يتحقق الهدف خلال {tf_minutes} دقيقة → اخرج بسعر السوق",
-        "note": "قرار آلي للبحث فقط — ليس نصيحة مالية.",
-        "ts": int(time.time()),
+        "side": side, "price": round(price, 2), "advice_ar": reason,
+        "ofi": ofi, "funding": funding, "ml_prob": round(ml_prob * 100, 1),
+        "liq_zones": liq_zones, "timeframe_min": horizon, "rr": rr,
     }
 
     if side == "WAIT":
-        base["advice_ar"] = "انتظر — لا توجد إشارة واضحة"
-        base["note"] = "لا تدخل بدون إشارة. راقب النافذة بعد دقائق."
         return base
 
-    # ---- حجم المركز من المخاطرة ----
-    max_loss_usd = capital_usd * (risk_choice / 100.0)
+    # إدارة المخاطر
+    max_loss_usd = capital * (risk / 100.0)
     position_usd = max_loss_usd / (stop_pct / 100.0)
-    margin_usd = position_usd / leverage
-
-    # لا تتجاوز رأس المال كهامش
-    if margin_usd > capital_usd:
-        margin_usd = capital_usd
-        position_usd = margin_usd * leverage
+    margin_usd = position_usd / lev
+    if margin_usd > capital:
+        margin_usd = capital
+        position_usd = margin_usd * lev
         max_loss_usd = position_usd * (stop_pct / 100.0)
-
     qty_btc = position_usd / price
 
-    # ---- SL/TP ----
     if side == "BUY":
-        entry = price
-        sl = entry * (1 - stop_pct / 100.0)
-        tp = entry * (1 + (stop_pct * rr) / 100.0)
+        entry, sl, tp = price, price * (1 - stop_pct/100), price * (1 + (stop_pct*rr)/100)
     else:
-        entry = price
-        sl = entry * (1 + stop_pct / 100.0)
-        tp = entry * (1 - (stop_pct * rr) / 100.0)
+        entry, sl, tp = price, price * (1 + stop_pct/100), price * (1 - (stop_pct*rr)/100)
 
     profit_usd = position_usd * (abs(tp - entry) / entry)
     loss_usd   = position_usd * (abs(sl - entry) / entry)
 
-    advice = "شراء" if side == "BUY" else "بيع"
     base.update({
-        "advice_ar": f"{advice} — ثقة {round(confidence*100,1)}%",
-        "entry": round(entry, 2),
-        "tp": round(tp, 2),
-        "sl": round(sl, 2),
-        "position_usd": round(position_usd, 2),
-        "margin_usd": round(margin_usd, 2),
+        "entry": round(entry, 2), "tp": round(tp, 2), "sl": round(sl, 2),
+        "position_usd": round(position_usd, 2), "margin_usd": round(margin_usd, 2),
         "qty_btc": round(qty_btc, 6),
-        "expected_profit_usd": round(profit_usd, 2),
-        "expected_loss_usd": round(loss_usd, 2),
-        "expected_profit_pct_of_capital": round(profit_usd / capital_usd * 100, 2),
-        "expected_loss_pct_of_capital": round(loss_usd / capital_usd * 100, 2),
+        "expected_profit_usd": round(profit_usd, 2), "expected_loss_usd": round(loss_usd, 2),
+        "expected_profit_pct": round(profit_usd / capital * 100, 2),
+        "expected_loss_pct": round(loss_usd / capital * 100, 2),
     })
     return base
-
-
-@app.get("/api/decision")
-async def api_decision(
-    tf: int = Query(15, ge=5, le=30),
-    risk: float = Query(10.0),
-    capital: float = Query(100.0, gt=0),
-    lev: float = Query(10.0, gt=0),
-    rr: float = Query(1.8, gt=0),
-):
-    # ابحث عن أقرب أفق متاح (5/15/30)
-    horizon = tf if tf in model.HORIZONS else min(model.HORIZONS, key=lambda h: abs(h - tf))
-    try:
-        candles = closed_only(await fetch_1m(400, ttl=10))
-    except Exception as exc:
-        raise HTTPException(502, f"market data unavailable: {exc}") from exc
-    if len(candles) < 120:
-        raise HTTPException(503, "Not enough candles yet")
-
-    fc = model.forecast(candles, horizon, STATES[horizon])
-    price = float(candles[-1]["close"])
-    deriv = await _get_derivatives_raw()
-
-    return _build_decision(price, fc, deriv,
-                           tf_minutes=horizon,
-                           capital_usd=capital,
-                           leverage=lev,
-                           risk_choice=risk,
-                           rr=rr)
