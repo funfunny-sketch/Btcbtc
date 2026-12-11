@@ -2,5 +2,3 @@ fastapi
 uvicorn
 httpx
 python-dotenv
-numpy
-scikit-learn
