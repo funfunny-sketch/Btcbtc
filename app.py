@@ -108,6 +108,7 @@ async def evaluation_loop():
             print("evaluation_loop error:", exc)
         await asyncio.sleep(EVAL_EVERY_SEC)
 
+# سجل التنبؤات الذكي (يتبع شروط نافذة القرار)
 async def live_loop():
     pending = []
     last_made = {h: 0 for h in model.HORIZONS}
@@ -119,12 +120,33 @@ async def live_loop():
                 by_time = {c["time"]: c for c in candles}
                 last = candles[-1]
                 close_ts = last["time"] + 60
+                
                 for h in model.HORIZONS:
                     if close_ts - last_made[h] >= h * 60:
-                        f = model.forecast(candles, h, STATES[h])
+                        # حساب الإشارة والهدف (نفس منطق نافذة القرار)
+                        fc = model.forecast(candles, h, STATES[h])
+                        direction = fc.get("direction", 0)
+                        
+                        if direction == 0:
+                            direction = 1 if candles[-1]["close"] > candles[-10]["close"] else -1
+                        
+                        # حساب التقلب (ATR) لتحديد الهدف
+                        atr = 0
+                        for i in range(1, 15):
+                            atr += max(candles[-i]["high"] - candles[-i]["low"], 
+                                      abs(candles[-i]["high"] - candles[-i-1]["close"]), 
+                                      abs(candles[-i]["low"] - candles[-i-1]["close"]))
+                        atr = atr / 14
+                        
+                        target_distance = max(150.0, atr * 2.5)
+                        
                         last_made[h] = close_ts
-                        if f["direction"] != 0:
-                            pending.append({"h": h, "made": close_ts, "entry": last["close"], "dir": f["direction"]})
+                        # نسجل فقط إذا كان الهدف 150 أو أكثر (وهو دائماً كذلك الآن)
+                        pending.append({
+                            "h": h, "made": close_ts, "entry": last["close"], 
+                            "dir": direction, "target": target_distance
+                        })
+                
                 still = []
                 for p in pending:
                     due_open = p["made"] + p["h"] * 60 - 60
@@ -134,10 +156,12 @@ async def live_loop():
                         lv = STATES[p["h"]]["live"]
                         lv["total"] += 1
                         lv["hits"] += 1 if hit else 0
+                        
                         gross = p["dir"] * (res / p["entry"] - 1) * 100
+                        fees = 0.11 # رسوم
                         lv["recent"].insert(0, {
                             "t": p["made"], "dir": p["dir"], "entry": p["entry"], "result": res, "hit": hit,
-                            "gross_pct": round(gross, 4), "net_pct": round(gross - model.ROUND_TRIP_COST * 100, 4),
+                            "gross_pct": round(gross, 4), "net_pct": round(gross - fees, 4),
                         })
                         del lv["recent"][10:]
                     elif due_open > last["time"]:
@@ -156,10 +180,7 @@ async def lifespan(app):
     for t in tasks:
         t.cancel()
 
-# ==========================================
-# تعريف التطبيق
-# ==========================================
-app = FastAPI(title="Bitcoin Futures Lab", version="0.6.0", lifespan=lifespan)
+app = FastAPI(title="Bitcoin Futures Lab", version="0.7.0", lifespan=lifespan)
 if STATIC_DIR.is_dir():
     app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
 
@@ -178,59 +199,56 @@ def health():
 @app.get("/api/klines")
 async def klines(interval: str = Query("1m"), limit: int = Query(1000, ge=50, le=1000)):
     params = {"category": "linear", "symbol": "BTCUSDT", "interval": INTERVALS[interval], "limit": limit}
-    try:
-        async with httpx.AsyncClient(timeout=15) as client:
-            res = await bybit_get(client, "/v5/market/kline", params)
-        result = [_row_to_candle(r, INTERVAL_MS[interval]) for r in res.get("list", [])]
-        result.sort(key=lambda c: c["time"])
-        return result
-    except Exception as exc:
-        raise HTTPException(502, f"Bybit market data unavailable: {exc}") from exc
+    async with httpx.AsyncClient(timeout=15) as client:
+        res = await bybit_get(client, "/v5/market/kline", params)
+    result = [_row_to_candle(r, INTERVAL_MS[interval]) for r in res.get("list", [])]
+    result.sort(key=lambda c: c["time"])
+    return result
 
 @app.get("/api/ticker")
 async def ticker():
-    try:
-        async with httpx.AsyncClient(timeout=10) as client:
-            res = await bybit_get(client, "/v5/market/tickers", {"category": "linear", "symbol": "BTCUSDT"})
-        rows = res.get("list", [])
-        if not rows: raise HTTPException(502, "No data")
-        return {"symbol": "BTCUSDT", "price": rows[0]["lastPrice"]}
-    except Exception as exc:
-        raise HTTPException(502, f"Ticker error: {exc}") from exc
+    async with httpx.AsyncClient(timeout=10) as client:
+        res = await bybit_get(client, "/v5/market/tickers", {"category": "linear", "symbol": "BTCUSDT"})
+    rows = res.get("list", [])
+    return {"symbol": "BTCUSDT", "price": rows[0]["lastPrice"]} if rows else {}
 
 @app.get("/api/derivatives")
 async def derivatives():
-    out = {"source": "Bybit"}
+    out = {}
     async with httpx.AsyncClient(timeout=12) as client:
-        t_task = bybit_get(client, "/v5/market/tickers", {"category": "linear", "symbol": "BTCUSDT"})
-        oi_task = bybit_get(client, "/v5/market/open-interest", {"category": "linear", "symbol": "BTCUSDT", "intervalTime": "5min", "limit": 13})
-        t, oi = await asyncio.gather(t_task, oi_task, return_exceptions=True)
-    if not isinstance(t, Exception) and t.get("list"):
+        t = await bybit_get(client, "/v5/market/tickers", {"category": "linear", "symbol": "BTCUSDT"})
+    if t.get("list"):
         r = t["list"][0]
         out.update({
             "funding_rate_pct": round(float(r.get("fundingRate", 0)) * 100, 4),
-            "open_interest_value_usd": float(r.get("openInterestValue", 0)),
             "change_24h_pct": round(float(r.get("price24hPcnt", 0)) * 100, 3),
         })
-    if not isinstance(oi, Exception) and oi.get("list"):
-        rows = oi["list"]
-        now_v, old_v = float(rows[0]["openInterest"]), float(rows[-1]["openInterest"])
-        out["oi_change_1h_pct"] = round((now_v - old_v) / old_v * 100, 3) if old_v else 0
     return out
+
+async def _get_orderbook_imbalance() -> float:
+    try:
+        async with httpx.AsyncClient(timeout=5) as client:
+            res = await bybit_get(client, "/v5/market/orderbook", {"category": "linear", "symbol": "BTCUSDT", "limit": 50})
+        bids, asks = res.get("b", []), res.get("a", [])
+        if not bids or not asks: return 0
+        bid_vol = sum(float(b[1]) for b in bids[:10])
+        ask_vol = sum(float(a[1]) for a in asks[:10])
+        return round((bid_vol - ask_vol) / (bid_vol + ask_vol), 3) if (bid_vol + ask_vol) else 0
+    except Exception:
+        return 0
 
 @app.get("/api/forecast")
 async def forecast(horizon: int = Query(15)):
     candles = closed_only(await fetch_1m(400, ttl=10))
     if len(candles) < 120: raise HTTPException(503, "Not enough candles")
-    out = model.forecast(candles, horizon, STATES[horizon])
-    return out
+    return model.forecast(candles, horizon, STATES[horizon])
 
 @app.get("/api/model")
 def model_status():
     return {str(h): {k: s[k] for k in ("params", "status", "metrics", "updated", "events", "approvals", "live")} for h, s in STATES.items()}
 
 # ==========================================
-# القرار النهائي (النسخة العملية v0.6)
+# القرار النهائي (v0.7)
 # ==========================================
 @app.get("/api/decision")
 async def api_decision():
@@ -246,7 +264,7 @@ async def api_decision():
 
     price = float(candles[-1]["close"])
     
-    # حساب التقلب (ATR) لآخر 14 دقيقة
+    # حساب التقلب (ATR) لمعرفة حركة السوق
     atr = 0
     for i in range(1, 15):
         high_low = candles[-i]["high"] - candles[-i]["low"]
@@ -255,20 +273,37 @@ async def api_decision():
         atr += max(high_low, high_close, low_close)
     atr = atr / 14 
 
+    ofi = await _get_orderbook_imbalance()
+    deriv = await derivatives()
+    funding = deriv.get("funding_rate_pct", 0) or 0
+
     for tf in timeframes:
         fc = model.forecast(candles, tf, STATES[tf])
         direction = fc.get("direction", 0)
+        prob = float(fc.get("probability", 0.5) or 0.5)
         
-        # إذا لم يحدد النموذج اتجاهاً، نستخدم الزخم
-        if direction == 0:
-            direction = 1 if candles[-1]["close"] > candles[-10]["close"] else -1
+        # شروط الإشارة
+        side = "WAIT"
+        reason = "انتظر — لا توجد سيولة كافية"
+        
+        buy_cond = (direction == 1 and prob > 0.5 and ofi > 0.05 and funding < 0.05)
+        sell_cond = (direction == -1 and prob > 0.5 and ofi < -0.05 and funding > -0.05)
+        
+        if buy_cond:
+            side = "BUY"
+            reason = "شراء (زخم + سيولة شراء)"
+        elif sell_cond:
+            side = "SELL"
+            reason = "بيع (زخم + سيولة بيع)"
+        
+        # إذا لم تتحقق شروط السيولة، نجبر الإشارة على الانتظار
+        if side == "WAIT":
+            results.append({"tf": tf, "side": "WAIT", "reason": reason, "price": round(price, 2)})
+            continue
             
-        side = "BUY" if direction == 1 else "SELL"
-        
-        # الهدف لا يقل عن 150 نقطة
-        min_target = 150.0
-        target_distance = max(min_target, atr * 2.5)
-        stop_distance = target_distance / 2.0 
+        # حساب الهدف ديناميكياً (150 نقطة حد أدنى)
+        target_distance = max(150.0, atr * 2.5)
+        stop_distance = target_distance / 2.0
 
         if side == "BUY":
             entry = price
@@ -279,9 +314,9 @@ async def api_decision():
             sl = entry + stop_distance
             tp = entry - target_distance
 
-        # الحسابات المالية (رأس مال 100 دولار، رافعة 10x)
+        # الحسابات المالية (رأس مال 100 دولار، رافعة 25x)
         capital = 100.0
-        leverage = 10.0 
+        leverage = 25.0 
         
         profit_pct = (target_distance / entry) * 100
         loss_pct = (stop_distance / entry) * 100
@@ -293,7 +328,7 @@ async def api_decision():
         fees_usd = position_size * 0.0011
         net_profit_usd = profit_usd - fees_usd
 
-        item = {
+        results.append({
             "tf": tf,
             "side": side,
             "price": round(price, 2),
@@ -304,7 +339,7 @@ async def api_decision():
             "profit_pct": round(profit_pct, 2),
             "net_profit_usd": round(net_profit_usd, 2),
             "loss_usd": round(loss_usd, 2),
-        }
-        results.append(item)
+            "reason": reason
+        })
 
     return {"price": round(price, 2), "scenarios": results}
