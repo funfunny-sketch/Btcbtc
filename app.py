@@ -56,13 +56,33 @@ def _row_to_candle(row, step_ms):
         "closeTime": int(row[0]) + step_ms - 1, "quoteVolume": float(row[6]), "trades": None,
     }
 
+RATE_MARKERS = ("too many visits", "rate limit", "access too frequent")
+
+
 async def bybit_get(client, path, params):
-    r = await client.get(f"{BYBIT}{path}", params=params)
-    r.raise_for_status()
-    payload = r.json()
-    if payload.get("retCode") != 0:
-        raise HTTPException(502, f"Bybit error: {payload.get('retMsg', 'unknown error')}")
-    return payload.get("result", {})
+    """GET with retry + backoff when Bybit rate-limits the (shared) server IP."""
+    delay = 1.5
+    for attempt in range(4):
+        try:
+            r = await client.get(f"{BYBIT}{path}", params=params)
+            if r.status_code in (403, 429):
+                raise RuntimeError("rate-limited (HTTP %d)" % r.status_code)
+            r.raise_for_status()
+            payload = r.json()
+            if payload.get("retCode") != 0:
+                msg = str(payload.get("retMsg", "unknown error"))
+                if any(m in msg.lower() for m in RATE_MARKERS) or payload.get("retCode") in (10006, 10018):
+                    raise RuntimeError(msg)
+                raise HTTPException(502, f"Bybit error: {msg}")
+            return payload.get("result", {})
+        except HTTPException:
+            raise
+        except Exception as exc:
+            if attempt == 3:
+                raise HTTPException(502, f"Bybit error: {exc}") from exc
+            await asyncio.sleep(delay)
+            delay *= 2
+
 
 async def fetch_1m(total, ttl=0):
     key = ("1m", total)
@@ -93,34 +113,52 @@ async def fetch_1m(total, ttl=0):
     _cache[key] = (time.time(), uniq)
     return uniq
 
+H5 = {"c": [], "t": 0.0}
+H5_LOCK = asyncio.Lock()
+
+
+async def _pull_5m(client, limit, end=None):
+    params = {"category": "linear", "symbol": "BTCUSDT", "interval": "5", "limit": limit}
+    if end is not None:
+        params["end"] = end
+    res = await bybit_get(client, "/v5/market/kline", params)
+    return sorted((_row_to_candle(r, 300_000) for r in res.get("list", [])), key=lambda c: c["time"])
+
+
 async def fetch_5m(total, ttl=0):
-    key = ("5m", total)
-    hit = _cache.get(key)
-    if hit and ttl and time.time() - hit[0] < ttl:
-        return hit[1]
-    out, end = [], None
-    async with httpx.AsyncClient(timeout=20) as client:
-        while len(out) < total:
-            params = {"category": "linear", "symbol": "BTCUSDT", "interval": "5", "limit": min(1000, total - len(out))}
-            if end is not None:
-                params["end"] = end
-            res = await bybit_get(client, "/v5/market/kline", params)
-            rows = res.get("list", [])
-            if not rows:
-                break
-            page = sorted((_row_to_candle(r, 300_000) for r in rows), key=lambda c: c["time"])
-            out = page + out
-            end = page[0]["time"] * 1000 - 1
-            if len(rows) < 2:
-                break
-    seen, uniq = set(), []
-    for c in out:
-        if c["time"] not in seen:
-            seen.add(c["time"])
-            uniq.append(c)
-    uniq.sort(key=lambda c: c["time"])
-    _cache[key] = (time.time(), uniq)
-    return uniq
+    """In-memory 5m history: one full load, then only a tiny incremental request (1 call)."""
+    async with H5_LOCK:
+        now = time.time()
+        if H5["c"] and ttl and now - H5["t"] < ttl:
+            return H5["c"]
+        try:
+            async with httpx.AsyncClient(timeout=20) as client:
+                have = H5["c"]
+                last = have[-1]["time"] if have else 0
+                if have and now - last < 150 * 300:                       # small gap -> incremental
+                    fresh = await _pull_5m(client, 20)
+                    merged = {c["time"]: c for c in have}
+                    merged.update({c["time"]: c for c in fresh})
+                    out = sorted(merged.values(), key=lambda c: c["time"])
+                else:                                                      # first load / long gap
+                    out, end = [], None
+                    while len(out) < total:
+                        page = await _pull_5m(client, min(1000, total - len(out)), end)
+                        if not page:
+                            break
+                        out = page + out
+                        end = page[0]["time"] * 1000 - 1
+                        await asyncio.sleep(0.4)                           # be gentle with the API
+                        if len(page) < 2:
+                            break
+            H5["c"], H5["t"] = out[-total:], now
+        except Exception as exc:
+            if not H5["c"]:
+                raise
+            print("fetch_5m: using cached history:", exc)
+            H5["t"] = now - max(0, ttl - 20)                               # retry in ~20s
+        return H5["c"]
+
 
 def closed_5m(candles):
     now = time.time()
@@ -191,7 +229,9 @@ async def live_loop():
 async def lifespan(app):
     _load_state()
     await load_ledger()
-    tasks = [asyncio.create_task(evaluation_loop()), asyncio.create_task(live_loop()), asyncio.create_task(scan_loop())]
+    tasks = [asyncio.create_task(scan_loop())]
+    if os.getenv("ENABLE_LEGACY_MODEL", "0") == "1":      # old 1m forecast loops: unused by the UI, heavy on API limits
+        tasks += [asyncio.create_task(evaluation_loop()), asyncio.create_task(live_loop())]
     yield
     for t in tasks:
         t.cancel()
