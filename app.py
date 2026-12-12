@@ -125,7 +125,6 @@ async def live_loop():
                         if direction == 0:
                             direction = 1 if candles[-1]["close"] > candles[-10]["close"] else -1
                         
-                        # سجل فقط إذا كان الهدف 150 أو أكثر (وهو كذلك دائماً في هذا الكود)
                         last_made[h] = close_ts
                         pending.append({"h": h, "made": close_ts, "entry": last["close"], "dir": direction})
                 
@@ -160,7 +159,7 @@ async def lifespan(app):
     for t in tasks:
         t.cancel()
 
-app = FastAPI(title="Bitcoin Futures Lab", version="0.8.0", lifespan=lifespan)
+app = FastAPI(title="Bitcoin Futures Lab", version="1.0.0", lifespan=lifespan)
 if STATIC_DIR.is_dir():
     app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
 
@@ -195,13 +194,19 @@ async def ticker():
 async def derivatives():
     out = {}
     async with httpx.AsyncClient(timeout=12) as client:
-        t = await bybit_get(client, "/v5/market/tickers", {"category": "linear", "symbol": "BTCUSDT"})
-    if t.get("list"):
+        t_task = bybit_get(client, "/v5/market/tickers", {"category": "linear", "symbol": "BTCUSDT"})
+        lr_task = bybit_get(client, "/v5/market/account-ratio", {"category": "linear", "symbol": "BTCUSDT", "period": "15min", "limit": 1})
+        t, lr = await asyncio.gather(t_task, lr_task, return_exceptions=True)
+    
+    if not isinstance(t, Exception) and t.get("list"):
         r = t["list"][0]
         out.update({
             "funding_rate_pct": round(float(r.get("fundingRate", 0)) * 100, 4),
             "change_24h_pct": round(float(r.get("price24hPcnt", 0)) * 100, 3),
         })
+    if not isinstance(lr, Exception) and lr.get("list"):
+        r = lr["list"][0]
+        out["long_ratio"] = float(r.get("buyRatio", 0.5))
     return out
 
 async def _get_orderbook_imbalance() -> float:
@@ -226,77 +231,94 @@ async def forecast(horizon: int = Query(15)):
 def model_status():
     return {str(h): {k: s[k] for k in ("params", "status", "metrics", "updated", "events", "approvals", "live")} for h, s in STATES.items()}
 
+# ==========================================
+# محرك القرار الجديد v1.0 (صيد السيولة وكسر الهيكل)
+# ==========================================
 @app.get("/api/decision")
 async def api_decision():
-    timeframes = [5, 15, 30]
-    results = []
-    
     try:
-        candles = closed_only(await fetch_1m(400, ttl=10))
+        candles = closed_only(await fetch_1m(400, ttl=5))
         if len(candles) < 120: 
             raise Exception("Not enough candles")
     except Exception as exc:
         raise HTTPException(502, f"market data unavailable: {exc}") from exc
 
     price = float(candles[-1]["close"])
+    deriv = await derivatives()
+    ofi = await _get_orderbook_imbalance()
     
-    # حساب التقلب
+    # 1. حساب التقلب (ATR)
     atr = 0
     for i in range(1, 15):
-        high_low = candles[-i]["high"] - candles[-i]["low"]
-        high_close = abs(candles[-i]["high"] - candles[-i-1]["close"])
-        low_close = abs(candles[-i]["low"] - candles[-i-1]["close"])
-        atr += max(high_low, high_close, low_close)
+        atr += max(candles[-i]["high"] - candles[-i]["low"], 
+                   abs(candles[-i]["high"] - candles[-i-1]["close"]), 
+                   abs(candles[-i]["low"] - candles[-i-1]["close"]))
     atr = atr / 14 
 
-    for tf in timeframes:
-        fc = model.forecast(candles, tf, STATES[tf])
-        direction = fc.get("direction", 0)
-        
-        # التطبيق سيعطي اتجاهاً دائماً (بناءً على الزخم إذا لزم الأمر)
-        if direction == 0:
-            direction = 1 if candles[-1]["close"] > candles[-10]["close"] else -1
-            
-        side = "BUY" if direction == 1 else "SELL"
-        
-        # الهدف 150 نقطة كحد أدنى، ويتوسع مع ATR
-        target_distance = max(150.0, atr * 2.5)
-        stop_distance = target_distance / 2.0
+    # 2. تحديد الاتجاه بناءً على كسر الهيكل (آخر 20 شمعة)
+    highest_20 = max(c["high"] for c in candles[-20:-1])
+    lowest_20 = min(c["low"] for c in candles[-20:-1])
+    
+    side = "WAIT"
+    reason = "انتظر — السعر داخل النطاق (لا يوجد كسر هيكل)"
+    
+    # شرط الشراء: كسر القمة + سيولة شراء + البائعون مزدحمون (Long ratio < 50%)
+    if price > highest_20 and ofi > 0.05 and deriv.get("long_ratio", 0.5) < 0.48:
+        side = "BUY"
+        reason = "شراء — كسر هيكل وسيولة"
+    # شرط البيع: كسر القاع + سيولة بيع
+    elif price < lowest_20 and ofi < -0.05:
+        side = "SELL"
+        reason = "بيع — كسر هيكل وسيولة"
 
-        if side == "BUY":
-            entry = price
-            sl = entry - stop_distance
-            tp = entry + target_distance
-        else:
-            entry = price
-            sl = entry + stop_distance
-            tp = entry - target_distance
+    # 3. الحسابات المالية
+    capital = 100.0
+    leverage = 25.0
+    position_size = capital * leverage
 
-        # الحسابات المالية (رافعة 25x)
-        capital = 100.0
-        leverage = 25.0 
-        
-        profit_pct = (target_distance / entry) * 100
-        loss_pct = (stop_distance / entry) * 100
-        
-        position_size = capital * leverage
-        profit_usd = position_size * (profit_pct / 100)
-        loss_usd = position_size * (loss_pct / 100)
-        
-        fees_usd = position_size * 0.0011
-        net_profit_usd = profit_usd - fees_usd
+    if side == "WAIT":
+        return {"price": round(price, 2), "side": "WAIT", "reason": reason, "atr": round(atr, 1)}
 
-        results.append({
-            "tf": tf,
-            "side": side,
-            "price": round(price, 2),
-            "entry": round(entry, 2),
-            "tp": round(tp, 2),
-            "sl": round(sl, 2),
-            "points": round(target_distance, 0),
-            "profit_pct": round(profit_pct, 2),
-            "net_profit_usd": round(net_profit_usd, 2),
-            "loss_usd": round(loss_usd, 2),
-        })
+    # 4. حساب الأهداف (3 أهداف + Break-even)
+    # الهدف الأول 150 نقطة، الثاني 300، الثالث 500
+    tp1_dist = max(150.0, atr * 1.5)
+    tp2_dist = max(300.0, atr * 2.5)
+    tp3_dist = max(500.0, atr * 4.0)
+    sl_dist = min(100.0, atr * 1.0) # وقف الخسارة ضيق جداً (100 نقطة)
 
-    return {"price": round(price, 2), "scenarios": results}
+    if side == "BUY":
+        entry = price
+        sl = entry - sl_dist
+        tp1 = entry + tp1_dist
+        tp2 = entry + tp2_dist
+        tp3 = entry + tp3_dist
+    else:
+        entry = price
+        sl = entry + sl_dist
+        tp1 = entry - tp1_dist
+        tp2 = entry - tp2_dist
+        tp3 = entry - tp3_dist
+
+    # ربح TP1 بالدولار (صافي بعد الرسوم)
+    profit_pct_tp1 = (tp1_dist / entry) * 100
+    profit_usd_tp1 = (position_size * (profit_pct_tp1 / 100)) - (position_size * 0.0011)
+    
+    loss_pct = (sl_dist / entry) * 100
+    loss_usd = position_size * (loss_pct / 100)
+
+    return {
+        "price": round(price, 2),
+        "side": side,
+        "entry": round(entry, 2),
+        "sl": round(sl, 2),
+        "tp1": round(tp1, 2),
+        "tp2": round(tp2, 2),
+        "tp3": round(tp3, 2),
+        "sl_points": round(sl_dist, 0),
+        "tp1_points": round(tp1_dist, 0),
+        "profit_usd_tp1": round(profit_usd_tp1, 2),
+        "loss_usd": round(loss_usd, 2),
+        "reason": reason,
+        "atr": round(atr, 1),
+        "ofi": ofi
+    }
