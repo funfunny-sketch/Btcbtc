@@ -30,7 +30,6 @@ HISTORY_CANDLES = int(os.getenv("HISTORY_CANDLES", "5000"))
 STATES = {h: model.new_state(h) for h in model.HORIZONS}
 _cache = {}
 
-# ----------------------------------------------------------------- helpers
 def _load_state():
     try:
         saved = json.loads(STATE_FILE.read_text())
@@ -95,7 +94,6 @@ def closed_only(candles):
     now = time.time()
     return [c for c in candles if c["time"] + 60 <= now]
 
-# ------------------------------------------------------------ background
 async def evaluation_loop():
     await asyncio.sleep(3)
     while True:
@@ -108,7 +106,6 @@ async def evaluation_loop():
             print("evaluation_loop error:", exc)
         await asyncio.sleep(EVAL_EVERY_SEC)
 
-# سجل التنبؤات الذكي (يتبع شروط نافذة القرار)
 async def live_loop():
     pending = []
     last_made = {h: 0 for h in model.HORIZONS}
@@ -123,29 +120,14 @@ async def live_loop():
                 
                 for h in model.HORIZONS:
                     if close_ts - last_made[h] >= h * 60:
-                        # حساب الإشارة والهدف (نفس منطق نافذة القرار)
                         fc = model.forecast(candles, h, STATES[h])
                         direction = fc.get("direction", 0)
-                        
                         if direction == 0:
                             direction = 1 if candles[-1]["close"] > candles[-10]["close"] else -1
                         
-                        # حساب التقلب (ATR) لتحديد الهدف
-                        atr = 0
-                        for i in range(1, 15):
-                            atr += max(candles[-i]["high"] - candles[-i]["low"], 
-                                      abs(candles[-i]["high"] - candles[-i-1]["close"]), 
-                                      abs(candles[-i]["low"] - candles[-i-1]["close"]))
-                        atr = atr / 14
-                        
-                        target_distance = max(150.0, atr * 2.5)
-                        
+                        # سجل فقط إذا كان الهدف 150 أو أكثر (وهو كذلك دائماً في هذا الكود)
                         last_made[h] = close_ts
-                        # نسجل فقط إذا كان الهدف 150 أو أكثر (وهو دائماً كذلك الآن)
-                        pending.append({
-                            "h": h, "made": close_ts, "entry": last["close"], 
-                            "dir": direction, "target": target_distance
-                        })
+                        pending.append({"h": h, "made": close_ts, "entry": last["close"], "dir": direction})
                 
                 still = []
                 for p in pending:
@@ -156,12 +138,10 @@ async def live_loop():
                         lv = STATES[p["h"]]["live"]
                         lv["total"] += 1
                         lv["hits"] += 1 if hit else 0
-                        
                         gross = p["dir"] * (res / p["entry"] - 1) * 100
-                        fees = 0.11 # رسوم
                         lv["recent"].insert(0, {
                             "t": p["made"], "dir": p["dir"], "entry": p["entry"], "result": res, "hit": hit,
-                            "gross_pct": round(gross, 4), "net_pct": round(gross - fees, 4),
+                            "gross_pct": round(gross, 4), "net_pct": round(gross - 0.11, 4),
                         })
                         del lv["recent"][10:]
                     elif due_open > last["time"]:
@@ -180,11 +160,10 @@ async def lifespan(app):
     for t in tasks:
         t.cancel()
 
-app = FastAPI(title="Bitcoin Futures Lab", version="0.7.0", lifespan=lifespan)
+app = FastAPI(title="Bitcoin Futures Lab", version="0.8.0", lifespan=lifespan)
 if STATIC_DIR.is_dir():
     app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
 
-# ------------------------------------------------------------------ routes
 @app.get("/")
 def home():
     for candidate in (STATIC_DIR / "index.html", BASE / "index.html"):
@@ -247,9 +226,6 @@ async def forecast(horizon: int = Query(15)):
 def model_status():
     return {str(h): {k: s[k] for k in ("params", "status", "metrics", "updated", "events", "approvals", "live")} for h, s in STATES.items()}
 
-# ==========================================
-# القرار النهائي (v0.7)
-# ==========================================
 @app.get("/api/decision")
 async def api_decision():
     timeframes = [5, 15, 30]
@@ -264,7 +240,7 @@ async def api_decision():
 
     price = float(candles[-1]["close"])
     
-    # حساب التقلب (ATR) لمعرفة حركة السوق
+    # حساب التقلب
     atr = 0
     for i in range(1, 15):
         high_low = candles[-i]["high"] - candles[-i]["low"]
@@ -273,35 +249,17 @@ async def api_decision():
         atr += max(high_low, high_close, low_close)
     atr = atr / 14 
 
-    ofi = await _get_orderbook_imbalance()
-    deriv = await derivatives()
-    funding = deriv.get("funding_rate_pct", 0) or 0
-
     for tf in timeframes:
         fc = model.forecast(candles, tf, STATES[tf])
         direction = fc.get("direction", 0)
-        prob = float(fc.get("probability", 0.5) or 0.5)
         
-        # شروط الإشارة
-        side = "WAIT"
-        reason = "انتظر — لا توجد سيولة كافية"
-        
-        buy_cond = (direction == 1 and prob > 0.5 and ofi > 0.05 and funding < 0.05)
-        sell_cond = (direction == -1 and prob > 0.5 and ofi < -0.05 and funding > -0.05)
-        
-        if buy_cond:
-            side = "BUY"
-            reason = "شراء (زخم + سيولة شراء)"
-        elif sell_cond:
-            side = "SELL"
-            reason = "بيع (زخم + سيولة بيع)"
-        
-        # إذا لم تتحقق شروط السيولة، نجبر الإشارة على الانتظار
-        if side == "WAIT":
-            results.append({"tf": tf, "side": "WAIT", "reason": reason, "price": round(price, 2)})
-            continue
+        # التطبيق سيعطي اتجاهاً دائماً (بناءً على الزخم إذا لزم الأمر)
+        if direction == 0:
+            direction = 1 if candles[-1]["close"] > candles[-10]["close"] else -1
             
-        # حساب الهدف ديناميكياً (150 نقطة حد أدنى)
+        side = "BUY" if direction == 1 else "SELL"
+        
+        # الهدف 150 نقطة كحد أدنى، ويتوسع مع ATR
         target_distance = max(150.0, atr * 2.5)
         stop_distance = target_distance / 2.0
 
@@ -314,7 +272,7 @@ async def api_decision():
             sl = entry + stop_distance
             tp = entry - target_distance
 
-        # الحسابات المالية (رأس مال 100 دولار، رافعة 25x)
+        # الحسابات المالية (رافعة 25x)
         capital = 100.0
         leverage = 25.0 
         
@@ -339,7 +297,6 @@ async def api_decision():
             "profit_pct": round(profit_pct, 2),
             "net_profit_usd": round(net_profit_usd, 2),
             "loss_usd": round(loss_usd, 2),
-            "reason": reason
         })
 
     return {"price": round(price, 2), "scenarios": results}
