@@ -67,3 +67,6 @@ This downloads recent historical candles, splits them chronologically into train
 
 ## Disclaimer
 Educational and research software. Not financial advice. Futures and leverage can cause rapid losses. Use paper trading first.
+
+## Scanner v2 (validated high-profit setups)
+`/api/scan?lev=25&profit=30` (see `scanner.py`). Rule-based setups (volume breakout, squeeze release, exhaustion reversal, trend pullback) on 5m candles are back-tested with triple-barrier outcomes (target = net profit >= `profit`% of margin at leverage `lev`, stop = 10%/20% of margin, time limit 1h/2h/4h) after fees+slippage, on separate train/validation/test periods. Only setups profitable in all three are shown; otherwise the app says "no trade". Issued trades are logged in a live ledger and resolved automatically (forward test). Nothing is guaranteed; leverage can liquidate quickly.

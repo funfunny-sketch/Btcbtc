@@ -2,7 +2,7 @@
 <html lang="ar" dir="rtl">
 <head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Bitcoin Liquidity Hunter</title>
+<title>Bitcoin Futures Scanner</title>
 <script src="https://s3.tradingview.com/tv.js"></script>
 <style>
 :root{--bg:#0b1020;--panel:#121a2d;--line:#283652;--text:#edf3ff;--muted:#9eacc7;--green:#25c58a;--red:#ff6375;--blue:#74a7ff;--gold:#e6bc68}
@@ -36,54 +36,37 @@ h1{font-size:clamp(22px,3vw,32px);margin:0}h2{font-size:18px;margin:0 0 14px}.su
 @media(max-width:900px){.c3,.c4,.c5,.c6,.c7,.c8{grid-column:span 12}.chart{height:330px}.value{font-size:23px}.dp-grid{grid-template-columns:1fr 1fr}}
 </style></head>
 <body>
-<header><div><h1>Liquidity Hunter <span style="color:var(--blue)">₿</span></h1><div class="sub">نظام صيد السيولة وكسر الهيكل · نسخة 1.0</div></div><div class="controls"><span class="pill"><span class="dot"></span> Bybit Futures</span><span class="pill" id="wsstate">جاري الاتصال...</span></div></header>
+<header><div><h1>Liquidity Hunter <span style="color:var(--blue)">₿</span></h1><div class="sub">ماسح صفقات مختبرة تاريخياً · نسخة 2.0</div></div><div class="controls"><span class="pill"><span class="dot"></span> Bybit Futures</span><span class="pill" id="wsstate">جاري الاتصال...</span></div></header>
 <main class="wrap">
-<div class="notice" style="margin-bottom:15px"><b>تنبيه:</b> هذا النظام يعتمد على كسر الهيكل والسيولة. إشارات أقل ولكن أقوى. رأس المال الافتراضي 100$ ورافعة 25x.</div>
+<div class="notice" style="margin-bottom:15px"><b>تنبيه:</b> لا تظهر هنا إلا صفقات هدفها 30% فأكثر من الهامش وتجاوزت اختباراً تاريخياً منفصلاً بعد الرسوم. ستكون الصفحة فارغة معظم الوقت وهذا مقصود. الرافعة العالية قد تُصفّي حسابك بسرعة.</div>
 
 <div class="row">
 <div class="card c3"><div class="kicker">السعر الحالي</div><div class="value" id="price">—</div><div class="sub" id="priceTime">—</div></div>
 <div class="card c3"><div class="kicker">التقلب (ATR)</div><div class="value" id="atr">—</div><div class="sub">مقياس حركة السوق</div></div>
-<div class="card c3"><div class="kicker">سيولة دفتر الأوامر (OFI)</div><div class="value" id="ofi">—</div><div class="sub">أعلى من 0 = شراء</div></div>
+<div class="card c3"><div class="kicker">سيولة دفتر الأوامر (OFI)</div><div class="value" id="ofi">—</div><div class="sub">أعلى من 0 = ضغط شراء (معلومة فقط)</div></div>
 <div class="card c3"><div class="kicker">التمويل (Funding)</div><div class="value" id="funding">—</div><div class="sub">حالة السوق</div></div>
 </div>
 
-<!-- نافذة القرار الجديدة -->
+<!-- نافذة الصفقات الحقيقية -->
 <div class="row">
 <div class="card c12 dp wait" id="dp-panel">
-  <div class="dp-title">🎯 خطة الصفقة المقترحة</div>
-  <div class="dp-verdict" id="dp-verdict">جاري البحث عن فرصة...</div>
-  <div id="dp-reason" class="small" style="font-size:14px; color:var(--gold)"></div>
-  
-  <div class="dp-grid" id="dp-body" style="display:none;">
-    <div class="dp-box">
-      <h4>الدخول والوقف</h4>
-      <div class="v" id="d-entry">—</div>
-      <div class="sub red" id="d-sl">وقف: —</div>
-    </div>
-    <div class="dp-box">
-      <h4>الهدف الأول (TP1)</h4>
-      <div class="v green" id="d-tp1">—</div>
-      <div class="sub" id="d-tp1-info">—</div>
-    </div>
-    <div class="dp-box">
-      <h4>الهدف الثاني (TP2)</h4>
-      <div class="v green" id="d-tp2">—</div>
-      <div class="sub">—</div>
-    </div>
-    <div class="dp-box">
-      <h4>الهدف الثالث (TP3)</h4>
-      <div class="v green" id="d-tp3">—</div>
-      <div class="sub">ركوب الموجة</div>
-    </div>
+  <div class="dp-title">🎯 ماسح الصفقات الكبيرة · لا يعرض إلا ما نجح في الاختبار التاريخي</div>
+  <div class="controls" style="justify-content:center;gap:10px;display:flex;flex-wrap:wrap;margin-bottom:6px">
+    <div style="min-width:130px"><div class="kicker">الرافعة</div><div class="seg" id="sl"><button data-v="25" class="on">25x</button><button data-v="50">50x</button><button data-v="75">75x</button><button data-v="100">100x</button></div></div>
+    <div style="min-width:130px"><div class="kicker">الحد الأدنى للربح من الهامش</div><div class="seg" id="sp"><button data-v="30" class="on">30%</button><button data-v="50">50%</button><button data-v="100">100%</button></div></div>
+    <div style="min-width:110px"><div class="kicker">التنبيه</div><div class="seg"><button id="alertBtn" onclick="enableAlerts()">🔔 تفعيل</button></div></div>
   </div>
-  
-  <div class="small" style="margin-top:15px; border-top:1px solid var(--line); padding-top:10px;">عند الوصول إلى TP1، أغلق 50% من الصفقة وانقل وقف الخسارة إلى سعر الدخول (Break-even) لضمان عدم الخسارة.</div>
+  <div class="dp-verdict" id="dp-verdict">جاري تحليل ~31 يوماً من التاريخ...</div>
+  <div id="dp-reason" class="small" style="font-size:14px; color:var(--gold)"></div>
+  <div id="dp-body" style="display:none;text-align:right"></div>
+  <div id="dp-extra" style="text-align:right;margin-top:12px"></div>
+  <div class="small" style="margin-top:15px; border-top:1px solid var(--line); padding-top:10px;">الربح والخسارة محسوبان على هامش 100$ بعد رسوم وانزلاق 0.14%. وقف الخسارة 10% أو 20% من الهامش. إن لم يتحقق الهدف خلال المدة اخرج بسعر السوق. ليست توصية مالية، ولا ضمان؛ الماضي لا يضمن المستقبل. بعد اعتماد استراتيجية يحكم عليها سجل الصفقات الحي أدناه.</div>
 </div>
 </div>
 
 <div class="row">
 <div class="card c8"><h2>الرسم البياني</h2><div class="chart" id="tvchart"></div></div>
-<div class="card c4"><h2>آخر 10 صفقات</h2><div id="lastp"><div class="small">لا صفقات بعد.</div></div></div>
+<div class="card c4"><h2>آخر 10 صفقات (سجل حي)</h2><div id="lastp"><div class="small">لا صفقات بعد.</div></div></div>
 </div>
 
 </main>
@@ -109,43 +92,57 @@ function connectWS(){
 
 function initTV(){if(window.TradingView){new TradingView.widget({autosize:true,symbol:'BYBIT:BTCUSDT.P',interval:'15',timezone:'Asia/Dubai',theme:'dark',style:'1',locale:'ar_AE',container_id:'tvchart'});}}
 
+let LEV=25,PROFIT=30,lastKey='',alertsOn=false;
+const usd=x=>(x>=0?'+$':'-$')+Math.abs(x).toFixed(1);
+const clock=s=>new Date(s*1000).toLocaleTimeString('ar',{hour:'2-digit',minute:'2-digit'});
+const pc=x=>x==null?'—':(x*100).toFixed(0)+'%';
+document.querySelectorAll('#sl button').forEach(b=>b.onclick=()=>{LEV=+b.dataset.v;document.querySelectorAll('#sl button').forEach(x=>x.classList.toggle('on',x===b));loadDecision();});
+document.querySelectorAll('#sp button').forEach(b=>b.onclick=()=>{PROFIT=+b.dataset.v;document.querySelectorAll('#sp button').forEach(x=>x.classList.toggle('on',x===b));loadDecision();});
+function enableAlerts(){alertsOn=true;$('alertBtn').textContent='🔔 مفعّل';try{if('Notification' in window&&Notification.permission==='default')Notification.requestPermission();}catch(e){}beep();}
+function beep(){try{const c=new (window.AudioContext||window.webkitAudioContext)(),o=c.createOscillator(),g=c.createGain();o.connect(g);g.connect(c.destination);o.frequency.value=880;g.gain.value=.15;o.start();setTimeout(()=>{o.stop();c.close()},350);}catch(e){}}
+function notify(t){if(!alertsOn)return;beep();try{if('Notification' in window&&Notification.permission==='granted')new Notification('صفقة جديدة',{body:t});}catch(e){}}
+function ledgerHtml(rows){
+  if(!rows||!rows.length)return '<div class="small">لا صفقات بعد. تُسجَّل هنا كل صفقة يصدرها الماسح وتُقيَّم نتيجتها تلقائياً.</div>';
+  const st={open:'⏳ جارية',target:'✅ الهدف',stop:'❌ وقف',time:'⏰ الوقت'};
+  return rows.map(r=>`<div class="metric"><span>${r.side==='BUY'?'🟢 شراء':'🔴 بيع'} ${fmt(r.entry)}<br><span class="small">${new Date(r.bar_time*1000).toLocaleString('ar',{dateStyle:'short',timeStyle:'short'})} · ${r.lev}x</span></span><b class="${r.pnl==null?'':r.pnl>=0?'green':'red'}">${st[r.status]||r.status}${r.pnl!=null?'<br>'+usd(r.pnl)+' لكل 100$':''}</b></div>`).join('');
+}
 async function loadDecision(){
   try {
-    const r = await fetch('/api/decision');
+    const r = await fetch(`/api/scan?lev=${LEV}&profit=${PROFIT}`);
     const d = await r.json();
-    
+    if(!r.ok) throw Error(d.detail||'فشل الطلب');
     $('atr').textContent = d.atr || '—';
-    $('ofi').textContent = d.ofi || '—';
-    
-    const panel = $('dp-panel');
-    const verdict = $('dp-verdict');
-    const reason = $('dp-reason');
-    const body = $('dp-body');
-    
-    panel.className = 'card c12 dp ' + (d.side === 'BUY' ? 'buy' : d.side === 'SELL' ? 'sell' : 'wait');
-    
-    if (d.side === 'WAIT') {
-      verdict.textContent = 'انتظار (WAIT)';
-      verdict.style.color = '#9eacc7';
-      reason.textContent = d.reason;
-      body.style.display = 'none';
-    } else {
-      verdict.textContent = d.side === 'BUY' ? 'شراء (BUY)' : 'بيع (SELL)';
-      verdict.style.color = d.side === 'BUY' ? '#25c58a' : '#ff6375';
-      reason.textContent = d.reason;
-      body.style.display = 'grid';
-      
-      $('d-entry').textContent = fmt(d.entry);
-      $('d-sl').textContent = 'وقف: ' + fmt(d.sl) + ' (' + d.sl_points + ' نقطة)';
-      
-      $('d-tp1').textContent = fmt(d.tp1);
-      $('d-tp1-info').innerHTML = `<span class="green">+${d.tp1_points} نقطة</span><br><b class="green">+$${d.profit_usd_tp1}</b> (ربح 25x)`;
-      
-      $('d-tp2').textContent = fmt(d.tp2);
-      $('d-tp3').textContent = fmt(d.tp3);
+    $('ofi').textContent = d.context&&d.context.ofi!=null?d.context.ofi:'—';
+    $('lastp').innerHTML = ledgerHtml(d.ledger);
+    const panel=$('dp-panel'),verdict=$('dp-verdict'),reason=$('dp-reason'),body=$('dp-body'),extra=$('dp-extra');
+    const t=d.trades&&d.trades[0];
+    if(!t){
+      panel.className='card c12 dp wait';verdict.textContent='لا توجد صفقة الآن';verdict.style.color='#9eacc7';body.style.display='none';
+      reason.textContent=d.setups.length?`${d.setups.length} استراتيجية معتمدة تراقب السوق ولم تظهر إشارة الآن. انتظر.`:`لا توجد استراتيجية اجتازت الاختبار التاريخي لهدف ${PROFIT}% على ${LEV}x (جُرّب ${d.diag.tested||0} تركيبة). لا تدخل.`;
+      let x='';
+      if(d.watch&&d.watch.length)x+='<h4 class="small" style="margin:6px 0">أوامر معلّقة جاهزة (تنفَّذ فقط عند الاختراق مع حجم تداول مرتفع)</h4>'+d.watch.map(w=>`<div class="metric"><span>${w.side==='BUY'?'🟢 شراء فوق':'🔴 بيع تحت'} <b>${fmt(w.trigger)}</b></span><b>هدف ${fmt(w.target)} · وقف ${fmt(w.stop)} · ${w.hold_label} · حجم ≥ ${w.need_volume}</b></div>`).join('');
+      if(d.setups.length)x+='<h4 class="small" style="margin:10px 0 4px">الاستراتيجيات المعتمدة</h4>'+d.setups.map(s=>`<div class="metric"><span>${s.label} · ${s.hold_label}</span><b>نجاح ${pc(s.metrics.win_rate)} · متوسط ${usd(s.metrics.avg_pnl)}/100$ · ${s.metrics.trades} صفقة تاريخية</b></div>`).join('');
+      extra.innerHTML=x;return;
     }
+    const buy=t.side==='BUY',same=d.trades.filter(z=>z.side===t.side).length;
+    panel.className='card c12 dp '+(buy?'buy':'sell');
+    verdict.textContent=(buy?'🟢 شراء (LONG)':'🔴 بيع (SHORT)')+` · ${LEV}x`;verdict.style.color=buy?'#25c58a':'#ff6375';
+    reason.textContent=`${t.label} · ${same} استراتيجية معتمدة تتفق`;
+    body.style.display='block';
+    const rows=t.per100.map(x=>`<tr><td>${x.lev}x</td><td class="green">${usd(x.win)}</td><td class="red">${usd(x.loss_stop)}</td><td>${x.liq_pct}%</td></tr>`).join('');
+    body.innerHTML=`<div class="dp-grid">
+<div class="dp-box"><h4>سعر الدخول (الآن)</h4><div class="v">${fmt(t.entry)}</div><div class="sub">ادخل بسعر السوق</div></div>
+<div class="dp-box"><h4>سعر الخروج بالربح</h4><div class="v green">${fmt(t.target)}</div><div class="sub">${buy?'+':'-'}${t.target_pct}% سعر = <b class="green">${usd(t.net_profit_margin_pct)}</b> لكل 100$ (${LEV}x)</div></div>
+<div class="dp-box"><h4>وقف الخسارة ${t.stop_pct>0?(t.stop_pct*LEV).toFixed(0):''}% من الهامش</h4><div class="v red">${fmt(t.stop)}</div><div class="sub">بديل أوسع 20%: ${fmt(t.stop20)}</div></div>
+<div class="dp-box"><h4>المدة القصوى</h4><div class="v">${t.hold_label==='1h'?'ساعة':t.hold_label==='2h'?'ساعتان':'4 ساعات'}</div><div class="sub">اخرج بالسوق عند ${clock(Date.now()/1000+t.hold_bars*300)} إن لم يتحقق الهدف</div></div></div>
+<div class="metric"><span>أداء هذه الاستراتيجية تاريخياً</span><b>نجاح ${pc(t.metrics.win_rate)} · متوسط ${usd(t.metrics.avg_pnl)} لكل صفقة · ${t.metrics.trades} صفقة</b></div>
+<table style="margin-top:8px"><thead><tr><th>الرافعة (هامش 100$)</th><th>ربح عند الهدف</th><th>خسارة عند الوقف</th><th>حركة التصفية</th></tr></thead><tbody>${rows}</tbody></table>
+<div class="small">الجدول بنفس أسعار الدخول والهدف والوقف أعلاه، وتتغير نتيجتك حسب الرافعة. التصفية التقريبية = 100÷الرافعة من السعر.</div>`;
+    extra.innerHTML=(d.context&&d.context.funding_rate_pct!=null?`<div class="small">التمويل ${d.context.funding_rate_pct}% · Long ${d.context.long_ratio!=null?(d.context.long_ratio*100).toFixed(0)+'%':'—'}</div>`:'');
+    const key=t.setup_id+'-'+t.bar_time;
+    if(key!==lastKey){if(lastKey!=='')notify((buy?'شراء ':'بيع ')+fmt(t.entry)+' · هدف '+fmt(t.target));lastKey=key;}
   } catch(e) {
-    $('dp-verdict').textContent = 'خطأ في جلب البيانات';
+    $('dp-verdict').textContent = 'تعذر الجلب';$('dp-reason').textContent=e.message;
   }
 }
 
@@ -158,7 +155,7 @@ async function loadDerivatives(){
 }
 
 connectWS(); initTV(); loadDecision(); loadDerivatives();
-setInterval(loadDecision, 10000);
+setInterval(loadDecision, 20000);
 setInterval(loadDerivatives, 30000);
 </script>
 </body>

@@ -13,6 +13,7 @@ from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
 import model
+import scanner
 
 load_dotenv()
 BASE = Path(__file__).parent
@@ -26,6 +27,8 @@ INTERVAL_MS = {"1m": 60_000, "3m": 180_000, "5m": 300_000, "15m": 900_000, "30m"
 
 EVAL_EVERY_SEC = int(os.getenv("EVAL_EVERY_SEC", "1200"))
 HISTORY_CANDLES = int(os.getenv("HISTORY_CANDLES", "5000"))
+HISTORY_5M = int(os.getenv("HISTORY_5M", "9000"))      # ~31 days of 5m candles for the scanner
+SCAN_FILE = DATA_DIR / "scanner_state.json"
 
 STATES = {h: model.new_state(h) for h in model.HORIZONS}
 _cache = {}
@@ -89,6 +92,39 @@ async def fetch_1m(total, ttl=0):
     uniq.sort(key=lambda c: c["time"])
     _cache[key] = (time.time(), uniq)
     return uniq
+
+async def fetch_5m(total, ttl=0):
+    key = ("5m", total)
+    hit = _cache.get(key)
+    if hit and ttl and time.time() - hit[0] < ttl:
+        return hit[1]
+    out, end = [], None
+    async with httpx.AsyncClient(timeout=20) as client:
+        while len(out) < total:
+            params = {"category": "linear", "symbol": "BTCUSDT", "interval": "5", "limit": min(1000, total - len(out))}
+            if end is not None:
+                params["end"] = end
+            res = await bybit_get(client, "/v5/market/kline", params)
+            rows = res.get("list", [])
+            if not rows:
+                break
+            page = sorted((_row_to_candle(r, 300_000) for r in rows), key=lambda c: c["time"])
+            out = page + out
+            end = page[0]["time"] * 1000 - 1
+            if len(rows) < 2:
+                break
+    seen, uniq = set(), []
+    for c in out:
+        if c["time"] not in seen:
+            seen.add(c["time"])
+            uniq.append(c)
+    uniq.sort(key=lambda c: c["time"])
+    _cache[key] = (time.time(), uniq)
+    return uniq
+
+def closed_5m(candles):
+    now = time.time()
+    return [c for c in candles if c["time"] + 300 <= now]
 
 def closed_only(candles):
     now = time.time()
@@ -154,12 +190,13 @@ async def live_loop():
 @asynccontextmanager
 async def lifespan(app):
     _load_state()
-    tasks = [asyncio.create_task(evaluation_loop()), asyncio.create_task(live_loop())]
+    _load_ledger()
+    tasks = [asyncio.create_task(evaluation_loop()), asyncio.create_task(live_loop()), asyncio.create_task(scan_loop())]
     yield
     for t in tasks:
         t.cancel()
 
-app = FastAPI(title="Bitcoin Futures Lab", version="1.0.0", lifespan=lifespan)
+app = FastAPI(title="Bitcoin Futures Lab", version="2.0.0", lifespan=lifespan)
 if STATIC_DIR.is_dir():
     app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
 
@@ -232,93 +269,94 @@ def model_status():
     return {str(h): {k: s[k] for k in ("params", "status", "metrics", "updated", "events", "approvals", "live")} for h, s in STATES.items()}
 
 # ==========================================
-# محرك القرار الجديد v1.0 (صيد السيولة وكسر الهيكل)
+# Scanner: validated high-profit setups (see scanner.py)
 # ==========================================
-@app.get("/api/decision")
-async def api_decision():
+SCAN_ACCEPT = {}          # (lev, profit) -> {"t": ts, "accepted": [...], "diag": {...}}
+LEDGER = []               # newest first; every trade the scanner issued
+WATCH = {(25, 30)}        # (lev, profit) combos the background loop keeps checking
+SCAN_LOCK = asyncio.Lock()
+
+
+def _load_ledger():
     try:
-        candles = closed_only(await fetch_1m(400, ttl=5))
-        if len(candles) < 120: 
-            raise Exception("Not enough candles")
-    except Exception as exc:
-        raise HTTPException(502, f"market data unavailable: {exc}") from exc
+        LEDGER[:] = json.loads(SCAN_FILE.read_text()).get("ledger", [])
+    except Exception:
+        pass
 
-    price = float(candles[-1]["close"])
-    deriv = await derivatives()
-    ofi = await _get_orderbook_imbalance()
-    
-    # 1. حساب التقلب (ATR)
-    atr = 0
-    for i in range(1, 15):
-        atr += max(candles[-i]["high"] - candles[-i]["low"], 
-                   abs(candles[-i]["high"] - candles[-i-1]["close"]), 
-                   abs(candles[-i]["low"] - candles[-i-1]["close"]))
-    atr = atr / 14 
 
-    # 2. تحديد الاتجاه بناءً على كسر الهيكل (آخر 20 شمعة)
-    highest_20 = max(c["high"] for c in candles[-20:-1])
-    lowest_20 = min(c["low"] for c in candles[-20:-1])
-    
-    side = "WAIT"
-    reason = "انتظر — السعر داخل النطاق (لا يوجد كسر هيكل)"
-    
-    # شرط الشراء: كسر القمة + سيولة شراء + البائعون مزدحمون (Long ratio < 50%)
-    if price > highest_20 and ofi > 0.05 and deriv.get("long_ratio", 0.5) < 0.48:
-        side = "BUY"
-        reason = "شراء — كسر هيكل وسيولة"
-    # شرط البيع: كسر القاع + سيولة بيع
-    elif price < lowest_20 and ofi < -0.05:
-        side = "SELL"
-        reason = "بيع — كسر هيكل وسيولة"
+def _save_ledger():
+    try:
+        DATA_DIR.mkdir(exist_ok=True)
+        SCAN_FILE.write_text(json.dumps({"ledger": LEDGER[:200]}))
+    except Exception:
+        pass
 
-    # 3. الحسابات المالية
-    capital = 100.0
-    leverage = 25.0
-    position_size = capital * leverage
 
-    if side == "WAIT":
-        return {"price": round(price, 2), "side": "WAIT", "reason": reason, "atr": round(atr, 1)}
+async def scan_core(lev: int, profit: int):
+    candles = closed_5m(await fetch_5m(HISTORY_5M, ttl=30))
+    if len(candles) < 2000:
+        raise HTTPException(503, "بيانات 5 دقائق غير كافية بعد")
+    b = await asyncio.to_thread(scanner.Bars, candles)
+    key = (lev, profit)
+    async with SCAN_LOCK:
+        cached = SCAN_ACCEPT.get(key)
+        if not cached or time.time() - cached["t"] > 3600:
+            accepted, diag = await asyncio.to_thread(scanner.scan_history, b, lev, profit)
+            cached = SCAN_ACCEPT[key] = {"t": time.time(), "accepted": accepted, "diag": diag}
+    accepted = cached["accepted"]
+    try:
+        price = float((await ticker())["price"])
+    except Exception:
+        price = b.c[-1]
+    trades = scanner.live_signals(b, accepted, lev, price)
 
-    # 4. حساب الأهداف (3 أهداف + Break-even)
-    # الهدف الأول 150 نقطة، الثاني 300، الثالث 500
-    tp1_dist = max(150.0, atr * 1.5)
-    tp2_dist = max(300.0, atr * 2.5)
-    tp3_dist = max(500.0, atr * 4.0)
-    sl_dist = min(100.0, atr * 1.0) # وقف الخسارة ضيق جداً (100 نقطة)
-
-    if side == "BUY":
-        entry = price
-        sl = entry - sl_dist
-        tp1 = entry + tp1_dist
-        tp2 = entry + tp2_dist
-        tp3 = entry + tp3_dist
-    else:
-        entry = price
-        sl = entry + sl_dist
-        tp1 = entry - tp1_dist
-        tp2 = entry - tp2_dist
-        tp3 = entry - tp3_dist
-
-    # ربح TP1 بالدولار (صافي بعد الرسوم)
-    profit_pct_tp1 = (tp1_dist / entry) * 100
-    profit_usd_tp1 = (position_size * (profit_pct_tp1 / 100)) - (position_size * 0.0011)
-    
-    loss_pct = (sl_dist / entry) * 100
-    loss_usd = position_size * (loss_pct / 100)
+    # ledger: log new trades once, then resolve open ones against the candles
+    known = {(x["setup_id"], x["bar_time"], x["lev"], x.get("profit")) for x in LEDGER}
+    for t in trades:
+        t["profit"] = profit
+    for t in trades[:1]:      # log only the best trade per signal bar (others are the same idea)
+        if (t["setup_id"], t["bar_time"], lev, profit) not in known and not any(
+                x["bar_time"] == t["bar_time"] and x["lev"] == lev and x.get("profit") == profit and x["side"] == t["side"] for x in LEDGER):
+            LEDGER.insert(0, {**t, "status": "open", "pnl": None, "issued": scanner.now_iso()})
+    for idx, row in enumerate(LEDGER):
+        if row["status"] == "open":
+            done = scanner.resolve_trade(b, row)
+            if done:
+                LEDGER[idx] = done
+    del LEDGER[200:]
+    _save_ledger()
 
     return {
-        "price": round(price, 2),
-        "side": side,
-        "entry": round(entry, 2),
-        "sl": round(sl, 2),
-        "tp1": round(tp1, 2),
-        "tp2": round(tp2, 2),
-        "tp3": round(tp3, 2),
-        "sl_points": round(sl_dist, 0),
-        "tp1_points": round(tp1_dist, 0),
-        "profit_usd_tp1": round(profit_usd_tp1, 2),
-        "loss_usd": round(loss_usd, 2),
-        "reason": reason,
-        "atr": round(atr, 1),
-        "ofi": ofi
+        "price": price, "lev": lev, "profit": profit,
+        "trades": trades,
+        "watch": scanner.watch_triggers(b, accepted, lev),
+        "setups": [{k: a[k] for k in ("id", "label", "hold_label", "stop_margin_pct", "metrics")} for a in accepted],
+        "diag": cached["diag"], "validated_at": int(cached["t"]),
+        "atr": round(b.atr[-1], 1), "last_bar": b.t[-1],
+        "ledger": LEDGER[:10],
     }
+
+
+@app.get("/api/scan")
+async def api_scan(lev: int = Query(25, ge=10, le=100), profit: int = Query(30, ge=10, le=300)):
+    WATCH.add((lev, profit))
+    try:
+        out = await scan_core(lev, profit)
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(502, f"market data unavailable: {exc}") from exc
+    deriv, ofi = await asyncio.gather(derivatives(), _get_orderbook_imbalance())
+    out["context"] = {"funding_rate_pct": deriv.get("funding_rate_pct"), "long_ratio": deriv.get("long_ratio"), "ofi": ofi}
+    return out
+
+
+async def scan_loop():
+    await asyncio.sleep(8)
+    while True:
+        for lev, profit in list(WATCH):
+            try:
+                await scan_core(lev, profit)
+            except Exception as exc:
+                print("scan_loop error:", exc)
+        await asyncio.sleep(60)
