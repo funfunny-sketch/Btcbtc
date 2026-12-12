@@ -190,7 +190,7 @@ async def live_loop():
 @asynccontextmanager
 async def lifespan(app):
     _load_state()
-    _load_ledger()
+    await load_ledger()
     tasks = [asyncio.create_task(evaluation_loop()), asyncio.create_task(live_loop()), asyncio.create_task(scan_loop())]
     yield
     for t in tasks:
@@ -277,19 +277,58 @@ WATCH = {(25, 30)}        # (lev, profit) combos the background loop keeps check
 SCAN_LOCK = asyncio.Lock()
 
 
-def _load_ledger():
-    try:
-        LEDGER[:] = json.loads(SCAN_FILE.read_text()).get("ledger", [])
-    except Exception:
-        pass
+KV_URL = os.getenv("UPSTASH_REDIS_REST_URL", "").rstrip("/")
+KV_TOKEN = os.getenv("UPSTASH_REDIS_REST_TOKEN", "")
+KV_KEY = "btc_scanner_ledger_v1"
+_last_saved = {"h": None}
 
 
-def _save_ledger():
+async def _kv(cmd):
+    async with httpx.AsyncClient(timeout=10) as client:
+        r = await client.post(KV_URL, headers={"Authorization": f"Bearer {KV_TOKEN}"}, json=cmd)
+        r.raise_for_status()
+        return r.json().get("result")
+
+
+async def load_ledger():
+    """Permanent ledger: Upstash Redis if configured (survives restarts/sleep), else local file."""
     try:
-        DATA_DIR.mkdir(exist_ok=True)
-        SCAN_FILE.write_text(json.dumps({"ledger": LEDGER[:200]}))
-    except Exception:
-        pass
+        if KV_URL and KV_TOKEN:
+            raw = await _kv(["GET", KV_KEY])
+            if raw:
+                LEDGER[:] = json.loads(raw)
+        else:
+            LEDGER[:] = json.loads(SCAN_FILE.read_text()).get("ledger", [])
+    except Exception as exc:
+        print("load_ledger:", exc)
+    _last_saved["h"] = json.dumps(LEDGER, sort_keys=True)
+
+
+async def save_ledger():
+    data = json.dumps(LEDGER[:2000], sort_keys=True)
+    if data == _last_saved["h"]:
+        return
+    try:
+        if KV_URL and KV_TOKEN:
+            await _kv(["SET", KV_KEY, data])
+        else:
+            DATA_DIR.mkdir(exist_ok=True)
+            SCAN_FILE.write_text(json.dumps({"ledger": LEDGER[:2000]}))
+        _last_saved["h"] = data
+    except Exception as exc:
+        print("save_ledger:", exc)
+
+
+def ledger_stats():
+    done = [x for x in LEDGER if x["status"] != "open" and x.get("pnl") is not None]
+    wins = [x for x in done if x["pnl"] > 0]
+    return {
+        "total": len(LEDGER), "closed": len(done), "open": len(LEDGER) - len(done),
+        "wins": len(wins), "win_rate": round(len(wins) / len(done), 4) if done else None,
+        "net_per_100": round(sum(x["pnl"] for x in done), 1),
+        "persistent": bool(KV_URL and KV_TOKEN),
+        "first": LEDGER[-1].get("issued") if LEDGER else None,
+    }
 
 
 async def scan_core(lev: int, profit: int):
@@ -323,8 +362,8 @@ async def scan_core(lev: int, profit: int):
             done = scanner.resolve_trade(b, row)
             if done:
                 LEDGER[idx] = done
-    del LEDGER[200:]
-    _save_ledger()
+    del LEDGER[2000:]
+    await save_ledger()
 
     return {
         "price": price, "lev": lev, "profit": profit,
@@ -333,7 +372,7 @@ async def scan_core(lev: int, profit: int):
         "setups": [{k: a[k] for k in ("id", "label", "hold_label", "stop_margin_pct", "metrics")} for a in accepted],
         "diag": cached["diag"], "validated_at": int(cached["t"]),
         "atr": round(b.atr[-1], 1), "last_bar": b.t[-1],
-        "ledger": LEDGER[:10],
+        "ledger": LEDGER[:10], "ledger_stats": ledger_stats(),
     }
 
 
@@ -349,6 +388,11 @@ async def api_scan(lev: int = Query(25, ge=10, le=100), profit: int = Query(30, 
     deriv, ofi = await asyncio.gather(derivatives(), _get_orderbook_imbalance())
     out["context"] = {"funding_rate_pct": deriv.get("funding_rate_pct"), "long_ratio": deriv.get("long_ratio"), "ofi": ofi}
     return out
+
+
+@app.get("/api/ledger")
+async def api_ledger(limit: int = Query(100, ge=1, le=500), offset: int = Query(0, ge=0)):
+    return {"stats": ledger_stats(), "rows": LEDGER[offset:offset + limit]}
 
 
 async def scan_loop():

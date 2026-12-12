@@ -101,6 +101,10 @@ document.querySelectorAll('#sp button').forEach(b=>b.onclick=()=>{PROFIT=+b.data
 function enableAlerts(){alertsOn=true;$('alertBtn').textContent='🔔 مفعّل';try{if('Notification' in window&&Notification.permission==='default')Notification.requestPermission();}catch(e){}beep();}
 function beep(){try{const c=new (window.AudioContext||window.webkitAudioContext)(),o=c.createOscillator(),g=c.createGain();o.connect(g);g.connect(c.destination);o.frequency.value=880;g.gain.value=.15;o.start();setTimeout(()=>{o.stop();c.close()},350);}catch(e){}}
 function notify(t){if(!alertsOn)return;beep();try{if('Notification' in window&&Notification.permission==='granted')new Notification('صفقة جديدة',{body:t});}catch(e){}}
+function statsHtml(s){
+  if(!s)return '';
+  return `<div class="metric"><span>إجمالي السجل</span><b>${s.total} صفقة · مغلقة ${s.closed}</b></div><div class="metric"><span>نسبة النجاح</span><b>${s.win_rate==null?'—':(s.win_rate*100).toFixed(0)+'%'}</b></div><div class="metric"><span>صافي النتيجة لكل 100$ لكل صفقة</span><b class="${s.net_per_100>=0?'green':'red'}">${usd(s.net_per_100)}</b></div><div class="small" style="margin:6px 0 10px">${s.persistent?'✅ السجل محفوظ بشكل دائم':'⚠ السجل مؤقت: يُمسح عند إعادة تشغيل الخادم. فعّل التخزين الدائم (Upstash).'}</div>`;
+}
 function ledgerHtml(rows){
   if(!rows||!rows.length)return '<div class="small">لا صفقات بعد. تُسجَّل هنا كل صفقة يصدرها الماسح وتُقيَّم نتيجتها تلقائياً.</div>';
   const st={open:'⏳ جارية',target:'✅ الهدف',stop:'❌ وقف',time:'⏰ الوقت'};
@@ -113,7 +117,7 @@ async function loadDecision(){
     if(!r.ok) throw Error(d.detail||'فشل الطلب');
     $('atr').textContent = d.atr || '—';
     $('ofi').textContent = d.context&&d.context.ofi!=null?d.context.ofi:'—';
-    $('lastp').innerHTML = ledgerHtml(d.ledger);
+    $('lastp').innerHTML = statsHtml(d.ledger_stats)+ledgerHtml(d.ledger);
     const panel=$('dp-panel'),verdict=$('dp-verdict'),reason=$('dp-reason'),body=$('dp-body'),extra=$('dp-extra');
     const t=d.trades&&d.trades[0];
     if(!t){
