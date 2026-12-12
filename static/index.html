@@ -162,4 +162,111 @@ function calcSize(){
   let riskUsd=cap*risk,dist=Math.abs(entry-stop),qty=riskUsd/dist,notional=qty*entry,margin=notional/lev;
   let fee=notional*(+$('fee').value||.05)/100*2;
   let slip=notional*(+$('slip').value||.02)/100*2;
-  $('sizeResult').innerHTML=`<div class="metric"><
+  $('sizeResult').innerHTML=`<div class="metric"><span>المخاطرة</span><b>${fmt(riskUsd)} USDT</b></div><div class="metric"><span>حجم BTC</span><b>${qty.toFixed(5)}</b></div><div class="metric"><span>الهامش المطلوب</span><b>${fmt(margin)} USDT</b></div>`;
+}
+
+async function runBacktest(){
+  let interval=$('interval').value,limit=+$('limit').value,fee=(+$('fee').value||0)/100,slip=(+$('slip').value||0)/100;
+  $('btresult').textContent='جاري التحميل...';
+  try{
+    let cs=await getKlines(interval,limit);
+    if(cs.length<40)throw Error('بيانات غير كافية');
+    let cl=cs.map(x=>x.close),e9=ema(cl,9),e21=ema(cl,21),pos=0,entry=0,trades=[],equity=1,peak=1,maxdd=0;
+    for(let i=22;i<cs.length;i++){
+      let sig=e9[i]>e21[i]?1:-1; let next=cs[i].close; let ret=pos?pos*(next-entry)/entry:0;
+      if(pos&&sig!==pos){ let net=ret-(fee+slip)*2; trades.push(net); equity*=1+net; peak=Math.max(peak,equity); maxdd=Math.min(maxdd,equity/peak-1); pos=0; }
+      if(!pos){pos=sig;entry=next;}
+    }
+    if(pos){ let net=pos*(cs.at(-1).close-entry)/entry-(fee+slip)*2; trades.push(net); equity*=1+net; }
+    let wins=trades.filter(x=>x>0).length,net=(equity-1)*100;
+    $('btresult').innerHTML=`<div class="metric"><span>العائد</span><b class="${net>=0?'green':'red'}">${net.toFixed(2)}%</b></div><div class="metric"><span>الصفقات</span><b>${trades.length}</b></div><div class="metric"><span>الرابحة</span><b>${trades.length?(wins/trades.length*100).toFixed(1):0}%</b></div>`;
+  }catch(e){$('btresult').textContent='فشل: '+e.message;}
+}
+
+let HZ=15;
+const pct=(x,d=2)=>x==null?'—':(x>0?'+':'')+Number(x).toFixed(d)+'%';
+document.querySelectorAll('#hz button').forEach(b=>b.onclick=()=>{HZ=+b.dataset.h;document.querySelectorAll('#hz button').forEach(x=>x.classList.toggle('on',x===b));loadForecast();});
+
+async function loadForecast(){
+  try{
+    const r=await fetch('/api/forecast?horizon='+HZ);const d=await r.json();if(!r.ok)throw Error(d.detail||'فشل');
+    const cls=d.direction>0?'green':d.direction<0?'red':'gold';
+    const up=Math.round(d.prob_up*100),live=d.live||{hits:0,total:0};
+    $('fc').innerHTML=`<div class="kicker">خلال ${HZ} دقيقة</div><div class="big ${cls}">${d.label}</div>
+<div class="metric"><span>الاحتمال</span><b>صعود ${up}%</b></div><div class="bar"><i style="width:${up}%"></i></div>
+<div class="metric"><span>السعر عند الحساب</span><b>${fmt(d.entry)}</b></div>
+<div class="metric"><span>الدقة الحية</span><b>${live.total?(live.hits/live.total*100).toFixed(1)+'%':'لا يوجد'}</b></div>`;
+    
+    const p=d.params;
+    $('mdl').innerHTML=`<div class="metric"><span>الحالة</span><b class="${d.model_status==='accepted'?'green':'gold'}">${d.model_status==='accepted'?'معتمد':'أساسي'}</b></div>
+<div class="metric"><span>EMA</span><b>${p.fast}/${p.slow}</b></div>`;
+    
+    const rc=live.recent||[];
+    if(rc.length){
+      $('lastp').innerHTML=`<table><thead><tr><th>الوقت</th><th>التنبؤ</th><th>النتيجة</th><th>الربح</th></tr></thead><tbody>${rc.map(x=>`<tr><td>${new Date(x.t*1000).toLocaleTimeString('ar')}</td><td>${x.dir>0?'صعود':'هبوط'}</td><td>${fmt(x.result)}</td><td class="${x.net_pct>=0?'green':'red'}">${pct(x.net_pct,3)}</td></tr>`).join('')}</tbody></table>`;
+    }
+  }catch(e){$('fc').innerHTML='<div class="small">تعذر: '+e.message+'</div>';}
+}
+
+async function loadDerivatives(){
+  try{
+    const r=await fetch('/api/derivatives');const d=await r.json();
+    const row=(a,b,c='')=>`<div class="metric"><span>${a}</span><b class="${c}">${b}</b></div>`;
+    const fr=d.funding_rate_pct;
+    $('deriv').innerHTML=row('معدل التمويل',fr==null?'—':fr.toFixed(4)+'%',fr>0?'green':fr<0?'red':'')+row('تغير OI ساعة',pct(d.oi_change_1h_pct),d.oi_change_1h_pct>0?'green':'red')+row('تغير 24 ساعة',pct(d.change_24h_pct),d.change_24h_pct>0?'green':'red');
+  }catch(e){$('deriv').innerHTML='<div class="small">تعذر الجلب</div>';}
+}
+
+function initTV(){if(window.TradingView){new TradingView.widget({autosize:true,symbol:'BYBIT:BTCUSDT.P',interval:'1',timezone:'Asia/Dubai',theme:'dark',style:'1',locale:'ar_AE',container_id:'tvchart'});}}
+
+async function refreshTicker(){
+  try {
+    const r = await fetch('/api/ticker');
+    const d = await r.json();
+    if (d.price) setPrice(d.price);
+  } catch(e) {}
+}
+
+async function refreshDecision(){
+  try {
+    const r = await fetch(`/api/decision`);
+    const d = await r.json();
+    $('dp-verdict').textContent = `السعر الحالي: ${fmt(d.price)} USDT`;
+    
+    let html = '';
+    d.scenarios.forEach(s => {
+      let cardClass = s.side === 'BUY' ? 'buy' : 'sell';
+      let color = s.side === 'BUY' ? '#25c58a' : '#ff6375';
+      let tfText = s.tf === 30 ? 'نصف ساعة' : s.tf + ' دقائق';
+      
+      html += `<div class="scenario-card ${cardClass}">
+        <div class="scenario-title">⏱️ ${tfText}</div>
+        <div class="sc-row"><span>الاتجاه:</span><b style="color:${color};font-size:16px">${s.side === 'BUY' ? 'شراء (BUY)' : 'بيع (SELL)'}</b></div>
+        
+        <div class="sc-row" style="margin-top:10px"><span>سعر الدخول:</span><b style="font-size:15px">${fmt(s.entry)}</b></div>
+        <div class="sc-row"><span>سعر الخروج (الهدف):</span><b class="green" style="font-size:15px">${fmt(s.tp)}</b></div>
+        <div class="sc-row"><span>وقف الخسارة:</span><b class="red">${fmt(s.sl)}</b></div>
+        
+        <div class="sc-row" style="margin-top:10px; border-top:1px solid var(--line); padding-top:8px">
+          <span>مسافة الحركة:</span><b style="color:var(--gold)">${s.points} نقطة</b>
+        </div>
+        <div class="sc-row"><span>الربح المتوقع ($100):</span><b class="green">+$${s.net_profit_usd}</b></div>
+        <div class="sc-row"><span>الخسارة القصوى ($100):</span><b class="red">-$${s.loss_usd}</b></div>
+      </div>`;
+    });
+    
+    $('dp-body').innerHTML = html;
+  } catch(e) {
+    $('dp-body').innerHTML = '<div class="small">تعذر جلب القرار.</div>';
+  }
+}
+
+refreshCandles();connectWS();refreshTicker();initTV();loadForecast();loadDerivatives();refreshDecision();
+setInterval(refreshCandles,15000);
+setInterval(refreshTicker,5000);
+setInterval(loadForecast,30000);
+setInterval(loadDerivatives,30000);
+setInterval(refreshDecision, 5000);
+</script>
+</body>
+</html>
