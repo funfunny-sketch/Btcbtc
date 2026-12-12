@@ -113,51 +113,140 @@ async def fetch_1m(total, ttl=0):
     _cache[key] = (time.time(), uniq)
     return uniq
 
-H5 = {"c": [], "t": 0.0}
+H5 = {"c": [], "t": 0.0, "src": None, "probe": 0.0}
 H5_LOCK = asyncio.Lock()
+OKX = "https://www.okx.com"
+BINANCE = "https://fapi.binance.com"
+CMC_KEY = os.getenv("CMC_API_KEY", "")
+PRIMARY = "bybit"
 
 
-async def _pull_5m(client, limit, end=None):
-    params = {"category": "linear", "symbol": "BTCUSDT", "interval": "5", "limit": limit}
-    if end is not None:
-        params["end"] = end
+async def _get_json(client, url, params=None, headers=None):
+    r = await client.get(url, params=params, headers=headers)
+    if r.status_code >= 400:
+        raise RuntimeError(f"HTTP {r.status_code} from {url.split('/')[2]}")
+    return r.json()
+
+
+async def pull_bybit(client, limit, before_ms=None):
+    params = {"category": "linear", "symbol": "BTCUSDT", "interval": "5", "limit": min(limit, 1000)}
+    if before_ms is not None:
+        params["end"] = before_ms - 1
     res = await bybit_get(client, "/v5/market/kline", params)
     return sorted((_row_to_candle(r, 300_000) for r in res.get("list", [])), key=lambda c: c["time"])
 
 
+async def pull_okx(client, limit, before_ms=None):
+    params = {"instId": "BTC-USDT-SWAP", "bar": "5m", "limit": min(limit, 100)}
+    if before_ms is not None:
+        params["after"] = before_ms           # records strictly older than this
+    js = await _get_json(client, f"{OKX}/api/v5/market/history-candles", params)
+    if js.get("code") != "0":
+        raise RuntimeError("OKX: " + str(js.get("msg")))
+    return sorted(({
+        "time": int(int(r[0]) // 1000), "open": float(r[1]), "high": float(r[2]), "low": float(r[3]),
+        "close": float(r[4]), "volume": float(r[5]), "closeTime": int(r[0]) + 299_999,
+        "quoteVolume": float(r[7]) if len(r) > 7 else 0.0, "trades": None,
+    } for r in js.get("data", []) if len(r) < 9 or r[8] == "1"), key=lambda c: c["time"])
+
+
+async def pull_binance(client, limit, before_ms=None):
+    params = {"symbol": "BTCUSDT", "interval": "5m", "limit": min(limit, 1000)}
+    if before_ms is not None:
+        params["endTime"] = before_ms - 1
+    rows = await _get_json(client, f"{BINANCE}/fapi/v1/klines", params)
+    return [{
+        "time": int(int(r[0]) // 1000), "open": float(r[1]), "high": float(r[2]), "low": float(r[3]),
+        "close": float(r[4]), "volume": float(r[5]), "closeTime": int(r[6]),
+        "quoteVolume": float(r[7]), "trades": int(r[8]),
+    } for r in rows]
+
+
+PULLERS = {"bybit": (pull_bybit, 1000, 0.4), "okx": (pull_okx, 100, 0.15), "binance": (pull_binance, 1000, 0.3)}
+
+
+async def _load_from(src, total, have, now):
+    pull, page_size, pause = PULLERS[src]
+    async with httpx.AsyncClient(timeout=20) as client:
+        last = have[-1]["time"] if have else 0
+        if have and H5["src"] == src and now - last < 150 * 300:          # same source, small gap
+            fresh = await pull(client, 20)
+            merged = {c["time"]: c for c in have}
+            merged.update({c["time"]: c for c in fresh})
+            return sorted(merged.values(), key=lambda c: c["time"])
+        out, before = [], None                                              # full load from this source
+        while len(out) < total:
+            page = await pull(client, min(page_size, total - len(out)), before)
+            if not page:
+                break
+            out = page + out
+            before = page[0]["time"] * 1000
+            await asyncio.sleep(pause)
+            if len(page) < 2:
+                break
+        if len(out) < 500:
+            raise RuntimeError(f"{src}: too little data ({len(out)})")
+        return out
+
+
 async def fetch_5m(total, ttl=0):
-    """In-memory 5m history: one full load, then only a tiny incremental request (1 call)."""
+    """5m history with automatic fallback Bybit -> OKX -> Binance. One full load, then tiny incremental calls."""
     async with H5_LOCK:
         now = time.time()
         if H5["c"] and ttl and now - H5["t"] < ttl:
             return H5["c"]
-        try:
-            async with httpx.AsyncClient(timeout=20) as client:
-                have = H5["c"]
-                last = have[-1]["time"] if have else 0
-                if have and now - last < 150 * 300:                       # small gap -> incremental
-                    fresh = await _pull_5m(client, 20)
-                    merged = {c["time"]: c for c in have}
-                    merged.update({c["time"]: c for c in fresh})
-                    out = sorted(merged.values(), key=lambda c: c["time"])
-                else:                                                      # first load / long gap
-                    out, end = [], None
-                    while len(out) < total:
-                        page = await _pull_5m(client, min(1000, total - len(out)), end)
-                        if not page:
-                            break
-                        out = page + out
-                        end = page[0]["time"] * 1000 - 1
-                        await asyncio.sleep(0.4)                           # be gentle with the API
-                        if len(page) < 2:
-                            break
-            H5["c"], H5["t"] = out[-total:], now
-        except Exception as exc:
-            if not H5["c"]:
-                raise
-            print("fetch_5m: using cached history:", exc)
-            H5["t"] = now - max(0, ttl - 20)                               # retry in ~20s
-        return H5["c"]
+        order = [PRIMARY] + [k for k in PULLERS if k != PRIMARY]
+        cur = H5["src"]
+        if cur and cur != PRIMARY and now - H5["probe"] < 900:               # stay on the working fallback for a while
+            order = [cur] + [k for k in order if k != cur]
+        elif cur and cur != PRIMARY:
+            H5["probe"] = now                                                # periodically retry the primary
+        errors = []
+        for src in order:
+            try:
+                out = await _load_from(src, total, H5["c"], now)
+                H5["c"], H5["t"] = out[-total:], now
+                if H5["src"] != src:
+                    print(f"data source: {H5['src']} -> {src}")
+                H5["src"] = src
+                if src != PRIMARY and not H5["probe"]:
+                    H5["probe"] = now
+                return H5["c"]
+            except Exception as exc:
+                errors.append(f"{src}: {exc}")
+        if H5["c"]:
+            print("fetch_5m: all sources failed, using cached history:", errors)
+            H5["t"] = now - max(0, ttl - 20)
+            return H5["c"]
+        raise HTTPException(502, "كل مصادر البيانات فشلت: " + " | ".join(errors))
+
+
+async def get_price():
+    """Live price with fallback: Bybit -> OKX -> Binance -> CoinMarketCap (optional key)."""
+    errs = []
+    async with httpx.AsyncClient(timeout=8) as client:
+        for name, fn in (
+            ("bybit", lambda: bybit_get(client, "/v5/market/tickers", {"category": "linear", "symbol": "BTCUSDT"})),
+            ("okx", lambda: _get_json(client, f"{OKX}/api/v5/market/ticker", {"instId": "BTC-USDT-SWAP"})),
+            ("binance", lambda: _get_json(client, f"{BINANCE}/fapi/v1/ticker/price", {"symbol": "BTCUSDT"})),
+        ):
+            try:
+                r = await fn()
+                if name == "bybit":
+                    return float(r["list"][0]["lastPrice"]), name
+                if name == "okx":
+                    return float(r["data"][0]["last"]), name
+                return float(r["price"]), name
+            except Exception as exc:
+                errs.append(f"{name}: {exc}")
+        if CMC_KEY:
+            try:
+                r = await _get_json(client, "https://pro-api.coinmarketcap.com/v2/cryptocurrency/quotes/latest",
+                                    {"symbol": "BTC", "convert": "USD"}, {"X-CMC_PRO_API_KEY": CMC_KEY})
+                return float(r["data"]["BTC"][0]["quote"]["USD"]["price"]), "coinmarketcap"
+            except Exception as exc:
+                errs.append(f"cmc: {exc}")
+    raise HTTPException(502, "لا مصدر سعر متاح: " + " | ".join(errs))
 
 
 def closed_5m(candles):
@@ -249,7 +338,7 @@ def home():
 
 @app.get("/api/health")
 def health():
-    return {"ok": True, "symbol": "BTCUSDT", "mode": "research-only"}
+    return {"ok": True, "symbol": "BTCUSDT", "mode": "research-only", "data_source": H5["src"]}
 
 @app.get("/api/klines")
 async def klines(interval: str = Query("1m"), limit: int = Query(1000, ge=50, le=1000)):
@@ -262,10 +351,8 @@ async def klines(interval: str = Query("1m"), limit: int = Query(1000, ge=50, le
 
 @app.get("/api/ticker")
 async def ticker():
-    async with httpx.AsyncClient(timeout=10) as client:
-        res = await bybit_get(client, "/v5/market/tickers", {"category": "linear", "symbol": "BTCUSDT"})
-    rows = res.get("list", [])
-    return {"symbol": "BTCUSDT", "price": rows[0]["lastPrice"]} if rows else {}
+    price, src = await get_price()
+    return {"symbol": "BTCUSDT", "price": price, "source": src}
 
 @app.get("/api/derivatives")
 async def derivatives():
@@ -411,7 +498,7 @@ async def scan_core(lev: int, profit: int):
         "watch": scanner.watch_triggers(b, accepted, lev),
         "setups": [{k: a[k] for k in ("id", "label", "hold_label", "stop_margin_pct", "metrics")} for a in accepted],
         "diag": cached["diag"], "validated_at": int(cached["t"]),
-        "atr": round(b.atr[-1], 1), "last_bar": b.t[-1],
+        "atr": round(b.atr[-1], 1), "last_bar": b.t[-1], "data_source": H5["src"],
         "ledger": LEDGER[:10], "ledger_stats": ledger_stats(),
     }
 

@@ -36,7 +36,7 @@ h1{font-size:clamp(22px,3vw,32px);margin:0}h2{font-size:18px;margin:0 0 14px}.su
 @media(max-width:900px){.c3,.c4,.c5,.c6,.c7,.c8{grid-column:span 12}.chart{height:330px}.value{font-size:23px}.dp-grid{grid-template-columns:1fr 1fr}}
 </style></head>
 <body>
-<header><div><h1>Liquidity Hunter <span style="color:var(--blue)">₿</span></h1><div class="sub">ماسح صفقات مختبرة تاريخياً · نسخة 2.0</div></div><div class="controls"><span class="pill"><span class="dot"></span> Bybit Futures</span><span class="pill" id="wsstate">جاري الاتصال...</span></div></header>
+<header><div><h1>Liquidity Hunter <span style="color:var(--blue)">₿</span></h1><div class="sub">ماسح صفقات مختبرة تاريخياً · نسخة 2.0</div></div><div class="controls"><span class="pill"><span class="dot"></span> Bybit Futures</span><span class="pill">الشموع: <b id="srcname" style="margin-right:4px">—</b></span><span class="pill" id="wsstate">جاري الاتصال...</span></div></header>
 <main class="wrap">
 <div class="notice" style="margin-bottom:15px"><b>تنبيه:</b> لا تظهر هنا إلا صفقات هدفها 30% فأكثر من الهامش وتجاوزت اختباراً تاريخياً منفصلاً بعد الرسوم. ستكون الصفحة فارغة معظم الوقت وهذا مقصود. الرافعة العالية قد تُصفّي حسابك بسرعة.</div>
 
@@ -117,6 +117,7 @@ async function loadDecision(){
     if(!r.ok) throw Error(d.detail||'فشل الطلب');
     $('atr').textContent = d.atr || '—';
     $('ofi').textContent = d.context&&d.context.ofi!=null?d.context.ofi:'—';
+    if(d.data_source){$('wsstate').title='مصدر الشموع';$('srcname').textContent=({bybit:'Bybit',okx:'OKX (بديل)',binance:'Binance (بديل)'})[d.data_source]||d.data_source;}
     $('lastp').innerHTML = statsHtml(d.ledger_stats)+ledgerHtml(d.ledger);
     const panel=$('dp-panel'),verdict=$('dp-verdict'),reason=$('dp-reason'),body=$('dp-body'),extra=$('dp-extra');
     const t=d.trades&&d.trades[0];
@@ -158,6 +159,8 @@ async function loadDerivatives(){
   } catch(e){}
 }
 
+async function pollPrice(){try{if(ws&&ws.readyState===1)return;const r=await fetch('/api/ticker');const d=await r.json();if(d.price){setPrice(d.price);$('wsstate').textContent='السعر عبر الخادم · '+(d.source||'');}}catch(e){}}
+setInterval(pollPrice,5000);
 connectWS(); initTV(); loadDecision(); loadDerivatives();
 setInterval(loadDecision, 20000);
 setInterval(loadDerivatives, 30000);
