@@ -17,69 +17,72 @@ h1{font-size:clamp(22px,3vw,32px);margin:0}h2{font-size:18px;margin:0 0 14px}.su
 .chart{height:400px;border-radius:10px;overflow:hidden;background:#0c1426}.chart iframe{width:100%;height:100%;border:0}
 .metric{display:flex;justify-content:space-between;padding:9px 0;border-bottom:1px solid #24304a;font-size:13px}.metric:last-child{border-bottom:0}
 .notice{background:#30291a;border:1px solid #66562d;color:#f6d998;padding:12px 14px;border-radius:12px;font-size:13px;line-height:1.7}
-.small{font-size:12px;color:var(--muted);line-height:1.7}table{width:100%;border-collapse:collapse;font-size:13px}td,th{text-align:right;padding:10px;border-bottom:1px solid var(--line)}th{color:var(--muted);font-weight:500}
+.small{font-size:12px;color:var(--muted);line-height:1.7}
 /* نافذة القرار */
-.dp{background:linear-gradient(135deg,#0f1a2e,#13203a);border:2px solid #2b4a76;text-align:center}
+.dp{background:linear-gradient(135deg,#0f1a2e,#13203a);border:2px solid #2b4a76;text-align:center;margin-bottom:15px;}
 .dp.wait{border-color:#64748b}
 .dp.buy{border-color:#25c58a;box-shadow:0 0 20px rgba(37,197,138,.15)}
 .dp.sell{border-color:#ff6375;box-shadow:0 0 20px rgba(255,99,117,.15)}
 .dp-title{font-size:16px;color:var(--muted);letter-spacing:.5px;margin-bottom:10px}
-.dp-verdict{font-size:32px;font-weight:800;letter-spacing:-1px;margin:15px 0}
+.dp-verdict{font-size:28px;font-weight:800;letter-spacing:-1px;margin:15px 0}
 .dp-grid{display:grid;grid-template-columns:1fr 1fr 1fr;gap:15px;margin-top:20px;text-align:right}
 .dp-box{background:rgba(0,0,0,.25);border-radius:12px;padding:15px;border:1px solid rgba(255,255,255,.05);text-align:center}
 .dp-box h4{margin:0 0 8px;font-size:14px;color:var(--muted);font-weight:500}
 .dp-box .v{font-size:24px;font-weight:800}
 .dp-box .sub{font-size:13px;margin-top:5px;color:var(--muted)}
+/* السجل */
+.log-table{width:100%;border-collapse:collapse;font-size:12px;margin-top:10px;}
+.log-table th, .log-table td{padding:8px;border-bottom:1px solid var(--line);text-align:center;}
+.log-table th{color:var(--muted);font-weight:500;}
 @media(max-width:900px){.c3,.c4,.c5,.c6,.c7,.c8{grid-column:span 12}.chart{height:330px}.value{font-size:23px}.dp-grid{grid-template-columns:1fr}}
 </style></head>
 <body>
-<header><div><h1>AI Signal Hunter <span style="color:var(--blue)">₿</span></h1><div class="sub">نظام الذكاء الاصطناعي للتداول · هدف 10% / رافعة 10x</div></div><div class="controls"><span class="pill"><span class="dot"></span> Bybit Futures</span><span class="pill" id="wsstate">جاري الاتصال...</span></div></header>
+<header><div><h1>AI Signal Hunter <span style="color:var(--blue)">₿</span></h1><div class="sub">نظام التعلم الذاتي المزدوج</div></div><div class="controls"><span class="pill"><span class="dot"></span> Bybit Futures</span><span class="pill" id="wsstate">جاري الاتصال...</span></div></header>
 <main class="wrap">
-<div class="notice" style="margin-bottom:15px"><b>تنبيه:</b> هذا النظام يعتمد على الذكاء الاصطناعي. الهدف ربح 10%، والوقف 5%.</div>
+<div class="notice" style="margin-bottom:15px"><b>تنبيه:</b> هدف الربح 10%، ووقف الخسارة 5% (رافعة 10x). النظام يتعلم من أخطائه تلقائياً ويعدل حساسية الإشارات.</div>
 
 <div class="row">
 <div class="card c3"><div class="kicker">السعر الحالي</div><div class="value" id="price">—</div><div class="sub" id="priceTime">—</div></div>
-<div class="card c3"><div class="kicker">نسبة احتمال AI</div><div class="value" id="ai_prob">—</div><div class="sub">أعلى من 58% = شراء</div></div>
-<div class="card c3"><div class="kicker">سيولة دفتر الأوامر (OFI)</div><div class="value" id="ofi">—</div><div class="sub">أعلى من 0 = شراء</div></div>
-<div class="card c3"><div class="kicker">الحالة</div><div class="value" style="font-size:20px" id="funding">—</div><div class="sub">معدل التمويل</div></div>
+<div class="card c3"><div class="kicker">حالة النظام</div><div class="value" style="font-size:20px" id="status">—</div><div class="sub">الاتصال</div></div>
+<div class="card c6"><div class="kicker">إحصائيات التعلم الذاتي</div>
+  <div class="metric"><span>النافذة 1 (AI):</span><b class="green" id="w1">—</b> / <b class="red" id="l1">—</b></div>
+  <div class="metric"><span>النافذة 2 (كسر الترند):</span><b class="green" id="w2">—</b> / <b class="red" id="l2">—</b></div>
+</div>
 </div>
 
-<!-- نافذة القرار -->
-<div class="row">
-<div class="card c12 dp wait" id="dp-panel">
-  <div class="dp-title">🎯 خطة الصفقة (رأس مال: $100 | رافعة: 10x)</div>
-  <div class="dp-verdict" id="dp-verdict">جاري التحليل...</div>
-  <div id="dp-reason" class="small" style="font-size:14px; color:var(--gold); margin-bottom:15px;"></div>
+<!-- النافذة الأولى -->
+<div class="card c12 dp wait" id="dp-panel1">
+  <div class="dp-title">🧠 النافذة 1: الذكاء الاصطناعي والسيولة</div>
+  <div class="dp-verdict" id="dp-verdict1">جاري التحليل...</div>
+  <div id="dp-reason1" class="small" style="font-size:14px; color:var(--gold); margin-bottom:15px;"></div>
   
-  <div class="dp-grid" id="dp-body" style="display:none;">
-    <div class="dp-box">
-      <h4>سعر الدخول</h4>
-      <div class="v" id="d-entry">—</div>
-      <div class="sub">ادخل بالسعر الحالي</div>
-    </div>
-    <div class="dp-box">
-      <h4>الهدف (أخذ الأرباح)</h4>
-      <div class="v green" id="d-tp">—</div>
-      <div class="sub" id="d-tp-info">—</div>
-    </div>
-    <div class="dp-box">
-      <h4>وقف الخسارة</h4>
-      <div class="v red" id="d-sl">—</div>
-      <div class="sub" id="d-sl-info">—</div>
-    </div>
+  <div class="dp-grid" id="dp-body1" style="display:none;">
+    <div class="dp-box"><h4>سعر الدخول</h4><div class="v" id="d-entry1">—</div><div class="sub">ادخل بالسعر الحالي</div></div>
+    <div class="dp-box"><h4>الهدف (أخذ الأرباح)</h4><div class="v green" id="d-tp1">—</div><div class="sub" id="d-tp-info1">—</div></div>
+    <div class="dp-box"><h4>وقف الخسارة</h4><div class="v red" id="d-sl1">—</div><div class="sub" id="d-sl-info1">—</div></div>
   </div>
 </div>
+
+<!-- النافذة الثانية -->
+<div class="card c12 dp wait" id="dp-panel2">
+  <div class="dp-title">📈 النافذة 2: كسر خط الاتجاه (15 دقيقة)</div>
+  <div class="dp-verdict" id="dp-verdict2">جاري التحليل...</div>
+  <div id="dp-reason2" class="small" style="font-size:14px; color:var(--gold); margin-bottom:15px;"></div>
+  
+  <div class="dp-grid" id="dp-body2" style="display:none;">
+    <div class="dp-box"><h4>سعر الدخول</h4><div class="v" id="d-entry2">—</div><div class="sub">ادخل بالسعر الحالي</div></div>
+    <div class="dp-box"><h4>الهدف (أخذ الأرباح)</h4><div class="v green" id="d-tp2">—</div><div class="sub" id="d-tp-info2">—</div></div>
+    <div class="dp-box"><h4>وقف الخسارة</h4><div class="v red" id="d-sl2">—</div><div class="sub" id="d-sl-info2">—</div></div>
+  </div>
 </div>
 
 <div class="row">
-<div class="card c8"><h2>الرسم البياني</h2><div class="chart" id="tvchart"></div></div>
-<div class="card c4"><h2>معلومات النظام</h2>
-<div class="metric"><span>الرافعة</span><b>10x</b></div>
-<div class="metric"><span>هدف الربح</span><b class="green">10% ($10)</b></div>
-<div class="metric"><span>وقف الخسارة</span><b class="red">5% ($5)</b></div>
-<div class="metric"><span>نسبة النجاح المطلوبة</span><b>33%</b></div>
-<div class="small" style="margin-top:10px">إذا خسرت صفقة، تخسر 5$. إذا ربحت، تربح 10$. تحتاج فقط إلى الفوز في صفقة واحدة من كل 3 صفقات لتكون رابحاً.</div>
+<div class="card c6"><h2>سجل النافذة 1 (AI)</h2><div id="log1"></div></div>
+<div class="card c6"><h2>سجل النافذة 2 (كسر الترند)</h2><div id="log2"></div></div>
 </div>
+
+<div class="row">
+<div class="card c12"><h2>الرسم البياني</h2><div class="chart" id="tvchart"></div></div>
 </div>
 </main>
 
@@ -96,33 +99,26 @@ function setPrice(p){
 function connectWS(){
   try {
     ws = new WebSocket('wss://stream.bybit.com/v5/public/linear');
-    ws.onopen = () => { $('wsstate').textContent = 'متصل · Bybit'; ws.send(JSON.stringify({ op: 'subscribe', args: ['tickers.BTCUSDT'] })); };
+    ws.onopen = () => { $('wsstate').textContent = 'متصل · Bybit'; $('status').textContent = 'متصل'; ws.send(JSON.stringify({ op: 'subscribe', args: ['tickers.BTCUSDT'] })); };
     ws.onmessage = e => { const msg = JSON.parse(e.data); const d = msg && msg.data; if (d && d.lastPrice) setPrice(d.lastPrice); };
-    ws.onclose = () => { $('wsstate').textContent = 'انقطع، إعادة المحاولة'; setTimeout(connectWS, 3000); };
+    ws.onclose = () => { $('wsstate').textContent = 'انقطع'; $('status').textContent = 'انقطع'; setTimeout(connectWS, 3000); };
   } catch(e) {}
 }
 
-function initTV(){if(window.TradingView){new TradingView.widget({autosize:true,symbol:'BYBIT:BTCUSDT.P',interval:'5',timezone:'Asia/Dubai',theme:'dark',style:'1',locale:'ar_AE',container_id:'tvchart'});}}
+function initTV(){if(window.TradingView){new TradingView.widget({autosize:true,symbol:'BYBIT:BTCUSDT.P',interval:'15',timezone:'Asia/Dubai',theme:'dark',style:'1',locale:'ar_AE',container_id:'tvchart'});}}
 
-async function refreshDecision(){
-  try {
-    const r = await fetch('/api/decision');
-    const d = await r.json();
-    
-    $('ai_prob').textContent = d.ai_prob ? d.ai_prob + '%' : '—';
-    $('ofi').textContent = d.ofi || '—';
-    
-    const panel = $('dp-panel');
-    const verdict = $('dp-verdict');
-    const reason = $('dp-reason');
-    const body = $('dp-body');
+function renderBox(d, panelId, verdictId, reasonId, bodyId, entryId, tpId, tpInfoId, slId, slInfoId) {
+    const panel = $(panelId);
+    const verdict = $(verdictId);
+    const reason = $(reasonId);
+    const body = $(bodyId);
     
     panel.className = 'card c12 dp ' + (d.side === 'BUY' ? 'buy' : d.side === 'SELL' ? 'sell' : 'wait');
     
     if (d.side === 'WAIT') {
       verdict.textContent = 'انتظار (WAIT)';
       verdict.style.color = '#9eacc7';
-      reason.textContent = d.reason + ` (نسبة AI: ${d.ai_prob}%)`;
+      reason.textContent = d.reason;
       body.style.display = 'none';
     } else {
       verdict.textContent = d.side === 'BUY' ? 'شراء (BUY)' : 'بيع (SELL)';
@@ -130,31 +126,58 @@ async function refreshDecision(){
       reason.textContent = d.reason;
       body.style.display = 'grid';
       
-      // عرض الأسعار الثلاثة بوضوح
-      $('d-entry').textContent = fmt(d.entry);
-      
-      $('d-tp').textContent = fmt(d.tp);
-      $('d-tp-info').innerHTML = `<b class="green">+$${d.profit_usd}</b> (ربح 10%)`;
-      
-      $('d-sl').textContent = fmt(d.sl);
-      $('d-sl-info').innerHTML = `<b class="red">-$${d.loss_usd}</b> (خسارة 5%)`;
+      $(entryId).textContent = fmt(d.entry);
+      $(tpId).textContent = fmt(d.tp);
+      $(tpInfoId).innerHTML = `<b class="green">+$${d.profit_usd}</b> (ربح 10%)`;
+      $(slId).textContent = fmt(d.sl);
+      $(slInfoId).innerHTML = `<b class="red">-$${d.loss_usd}</b> (خسارة 5%)`;
     }
+}
+
+function renderLog(history, containerId) {
+    if (!history || !history.length) {
+        $(containerId).innerHTML = '<div class="small">لا توجد تنبؤات بعد.</div>';
+        return;
+    }
+    let html = `<table class="log-table"><thead><tr><th>الوقت</th><th>الاتجاه</th><th>الدخول</th><th>النتيجة</th></tr></thead><tbody>`;
+    history.slice(0, 5).forEach(h => { // نظهر آخر 5 فقط
+        let res = h.result === 'win' ? '<span class="green">نجح</span>' : h.result === 'loss' ? '<span class="red">فشل</span>' : '<span class="gold">معلق</span>';
+        let time = new Date(h.time * 1000).toLocaleTimeString('ar');
+        html += `<tr><td>${time}</td><td>${h.side}</td><td>${fmt(h.entry)}</td><td>${res}</td></tr>`;
+    });
+    html += `</tbody></table>`;
+    $(containerId).innerHTML = html;
+}
+
+async function refreshDecisions(){
+  try {
+    // النافذة 1
+    const r1 = await fetch('/api/decision1');
+    const d1 = await r1.json();
+    renderBox(d1, 'dp-panel1', 'dp-verdict1', 'dp-reason1', 'dp-body1', 'd-entry1', 'd-tp1', 'd-tp-info1', 'd-sl1', 'd-sl-info1');
+    if (d1.learning) {
+        $('w1').textContent = d1.learning.win1 || 0;
+        $('l1').textContent = d1.learning.loss1 || 0;
+        renderLog(d1.learning.history1, 'log1');
+    }
+
+    // النافذة 2
+    const r2 = await fetch('/api/decision2');
+    const d2 = await r2.json();
+    renderBox(d2, 'dp-panel2', 'dp-verdict2', 'dp-reason2', 'dp-body2', 'd-entry2', 'd-tp2', 'd-tp-info2', 'd-sl2', 'd-sl-info2');
+    if (d2.learning) {
+        $('w2').textContent = d2.learning.win2 || 0;
+        $('l2').textContent = d2.learning.loss2 || 0;
+        renderLog(d2.learning.history2, 'log2');
+    }
+
   } catch(e) {
-    $('dp-verdict').textContent = 'خطأ في جلب البيانات';
+    console.log("Error fetching decisions:", e);
   }
 }
 
-async function loadDerivatives(){
-  try {
-    const r = await fetch('/api/derivatives');
-    const d = await r.json();
-    $('funding').textContent = d.funding_rate_pct ? d.funding_rate_pct + '%' : '—';
-  } catch(e){}
-}
-
-connectWS(); initTV(); refreshDecision(); loadDerivatives();
-setInterval(refreshDecision, 5000);
-setInterval(loadDerivatives, 30000);
+connectWS(); initTV(); refreshDecisions();
+setInterval(refreshDecisions, 10000); // تحديث كل 10 ثوانٍ
 </script>
 </body>
 </html>
