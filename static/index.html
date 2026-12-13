@@ -30,10 +30,16 @@ h1{font-size:clamp(22px,3vw,32px);margin:0}h2{font-size:18px;margin:0 0 14px}.su
 .dp-box h4{margin:0 0 8px;font-size:14px;color:var(--muted);font-weight:500}
 .dp-box .v{font-size:24px;font-weight:800}
 .dp-box .sub{font-size:13px;margin-top:5px;color:var(--muted)}
-/* السجل */
-.log-table{width:100%;border-collapse:collapse;font-size:12px;margin-top:10px;}
+/* السجل مع شريط تمرير */
+.log-container {
+  max-height: 400px;
+  overflow-y: auto;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+}
+.log-table{width:100%;border-collapse:collapse;font-size:12px;}
 .log-table th, .log-table td{padding:8px;border-bottom:1px solid var(--line);text-align:center;}
-.log-table th{color:var(--muted);font-weight:500;}
+.log-table th{color:var(--muted);font-weight:500;background:var(--panel);position:sticky;top:0;}
 @media(max-width:900px){.c3,.c4,.c5,.c6,.c7,.c8{grid-column:span 12}.chart{height:330px}.value{font-size:23px}.dp-grid{grid-template-columns:1fr}}
 </style></head>
 <body>
@@ -77,8 +83,8 @@ h1{font-size:clamp(22px,3vw,32px);margin:0}h2{font-size:18px;margin:0 0 14px}.su
 </div>
 
 <div class="row">
-<div class="card c6"><h2>سجل النافذة 1 (AI)</h2><div id="log1"></div></div>
-<div class="card c6"><h2>سجل النافذة 2 (كسر الترند)</h2><div id="log2"></div></div>
+<div class="card c6"><h2>سجل النافذة 1 (AI) <span class="small">(كل السجلات)</span></h2><div class="log-container" id="log1"></div></div>
+<div class="card c6"><h2>سجل النافذة 2 (كسر الترند) <span class="small">(كل السجلات)</span></h2><div class="log-container" id="log2"></div></div>
 </div>
 
 <div class="row">
@@ -136,14 +142,16 @@ function renderBox(d, panelId, verdictId, reasonId, bodyId, entryId, tpId, tpInf
 
 function renderLog(history, containerId) {
     if (!history || !history.length) {
-        $(containerId).innerHTML = '<div class="small">لا توجد تنبؤات بعد.</div>';
+        $(containerId).innerHTML = '<div class="small" style="padding:10px;">لا توجد تنبؤات بعد.</div>';
         return;
     }
-    let html = `<table class="log-table"><thead><tr><th>الوقت</th><th>الاتجاه</th><th>الدخول</th><th>النتيجة</th></tr></thead><tbody>`;
-    history.slice(0, 5).forEach(h => { // نظهر آخر 5 فقط
+    let html = `<table class="log-table"><thead><tr><th>الوقت</th><th>الاتجاه</th><th>الدخول</th><th>الهدف</th><th>النتيجة</th></tr></thead><tbody>`;
+    
+    // عرض كل السجلات (لأننا نستخدم scroll)
+    history.forEach(h => { 
         let res = h.result === 'win' ? '<span class="green">نجح</span>' : h.result === 'loss' ? '<span class="red">فشل</span>' : '<span class="gold">معلق</span>';
-        let time = new Date(h.time * 1000).toLocaleTimeString('ar');
-        html += `<tr><td>${time}</td><td>${h.side}</td><td>${fmt(h.entry)}</td><td>${res}</td></tr>`;
+        let time = new Date(h.time * 1000).toLocaleString('ar');
+        html += `<tr><td>${time}</td><td>${h.side}</td><td>${fmt(h.entry)}</td><td>${fmt(h.tp)}</td><td>${res}</td></tr>`;
     });
     html += `</tbody></table>`;
     $(containerId).innerHTML = html;
@@ -155,29 +163,32 @@ async function refreshDecisions(){
     const r1 = await fetch('/api/decision1');
     const d1 = await r1.json();
     renderBox(d1, 'dp-panel1', 'dp-verdict1', 'dp-reason1', 'dp-body1', 'd-entry1', 'd-tp1', 'd-tp-info1', 'd-sl1', 'd-sl-info1');
-    if (d1.learning) {
-        $('w1').textContent = d1.learning.win1 || 0;
-        $('l1').textContent = d1.learning.loss1 || 0;
-        renderLog(d1.learning.history1, 'log1');
-    }
-
+    
     // النافذة 2
     const r2 = await fetch('/api/decision2');
     const d2 = await r2.json();
     renderBox(d2, 'dp-panel2', 'dp-verdict2', 'dp-reason2', 'dp-body2', 'd-entry2', 'd-tp2', 'd-tp-info2', 'd-sl2', 'd-sl-info2');
-    if (d2.learning) {
-        $('w2').textContent = d2.learning.win2 || 0;
-        $('l2').textContent = d2.learning.loss2 || 0;
-        renderLog(d2.learning.history2, 'log2');
-    }
 
+    // جلب السجلات الكاملة
+    const rLogs = await fetch('/api/logs');
+    const logs = await rLogs.json();
+    
+    if (logs) {
+        $('w1').textContent = logs.win1 || 0;
+        $('l1').textContent = logs.loss1 || 0;
+        renderLog(logs.history1, 'log1');
+        
+        $('w2').textContent = logs.win2 || 0;
+        $('l2').textContent = logs.loss2 || 0;
+        renderLog(logs.history2, 'log2');
+    }
   } catch(e) {
     console.log("Error fetching decisions:", e);
   }
 }
 
 connectWS(); initTV(); refreshDecisions();
-setInterval(refreshDecisions, 10000); // تحديث كل 10 ثوانٍ
+setInterval(refreshDecisions, 10000); 
 </script>
 </body>
 </html>
