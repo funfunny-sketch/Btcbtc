@@ -34,9 +34,8 @@ STATES = {h: model.new_state(h) for h in model.HORIZONS}
 _cache = {}
 
 # ==========================================
-# 1. دوال التعلم الذاتي والسجل
+# 1. إدارة التعلم الذاتي والبيانات (بدون حد أقصى)
 # ==========================================
-# هيكل التعلم: {"win1": 0, "loss1": 0, "win2": 0, "loss2": 0, "weight1": 1.0, "weight2": 1.0}
 LEARNING_DATA = {
     "win1": 0, "loss1": 0, "win2": 0, "loss2": 0, 
     "weight1": 1.0, "weight2": 1.0,
@@ -54,12 +53,12 @@ def _load_learning():
 def _save_learning():
     try:
         DATA_DIR.mkdir(exist_ok=True)
+        # نحفظ كل شيء بدون قص
         LEARN_FILE.write_text(json.dumps(LEARNING_DATA, ensure_ascii=False, indent=2))
     except Exception:
         pass
 
 def _log_prediction(window_id, side, entry, tp, sl, reason):
-    """تسجيل التنبؤ الجديد"""
     global LEARNING_DATA
     record = {
         "time": int(time.time()),
@@ -71,8 +70,8 @@ def _log_prediction(window_id, side, entry, tp, sl, reason):
         "result": "pending"
     }
     key = f"history{window_id}"
-    LEARNING_DATA[key].insert(0, record)
-    LEARNING_DATA[key] = LEARNING_DATA[key][:50] # نحتفظ بآخر 50
+    # لا نحذف أي شيء، نضيف فقط
+    LEARNING_DATA[key].insert(0, record) 
     _save_learning()
 
 # ==========================================
@@ -149,11 +148,9 @@ def closed_only(candles, interval="1m"):
 # 3. الخلفية (تحديث السجل وتحليل النتائج)
 # ==========================================
 async def learning_loop():
-    """حلقة لمراجعة التنبؤات المعلقة وإعطائها نتيجة (نجاح/فشل)"""
     await asyncio.sleep(15)
     while True:
         try:
-            # جلب السعر الحالي والبيانات
             candles_1m = closed_only(await fetch_candles("1m", 50), "1m")
             if len(candles_1m) > 10:
                 current_price = candles_1m[-1]["close"]
@@ -165,7 +162,6 @@ async def learning_loop():
                     
                     for record in LEARNING_DATA[key]:
                         if record["result"] == "pending":
-                            # مر وقت كافٍ؟
                             if time.time() - record["time"] > (15*60 if w_id==1 else 30*60):
                                 hit = False
                                 if record["side"] == "BUY":
@@ -176,18 +172,15 @@ async def learning_loop():
                                 record["result"] = "win" if hit else "loss"
                                 if hit:
                                     LEARNING_DATA[win_key] += 1
-                                    # زيادة الوزن بنسبة 5% كتعزيز إيجابي
                                     LEARNING_DATA[weight_key] = min(1.5, LEARNING_DATA[weight_key] + 0.05)
                                 else:
                                     LEARNING_DATA[loss_key] += 1
-                                    # تقليل الوزن بنسبة 5% كعقاب
                                     LEARNING_DATA[weight_key] = max(0.5, LEARNING_DATA[weight_key] - 0.05)
             _save_learning()
         except Exception as exc:
             print("learning_loop error:", exc)
         await asyncio.sleep(60)
 
-# ------------------------------------------------------------
 @asynccontextmanager
 async def lifespan(app):
     _load_state()
@@ -197,7 +190,7 @@ async def lifespan(app):
     for t in tasks:
         t.cancel()
 
-app = FastAPI(title="AI Signal Hunter", version="4.0", lifespan=lifespan)
+app = FastAPI(title="AI Signal Hunter", version="4.1", lifespan=lifespan)
 if STATIC_DIR.is_dir():
     app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
 
@@ -231,7 +224,7 @@ async def _get_orderbook_imbalance() -> float:
         return 0
 
 # ==========================================
-# 5. دوال القرار (مع مراعاة أوزان التعلم)
+# 5. دوال القرار
 # ==========================================
 def _calc_trade_params(price, side, capital=100.0, leverage=10.0):
     position_size = capital * leverage
@@ -266,7 +259,6 @@ async def api_decision1():
     score = (ofi * 0.5) + (ret1 * 100 * 0.3) + (ret3 * 100 * 0.2)
     ai_prob = 1 / (1 + math.exp(-score * 10))
 
-    # تطبيق وزن التعلم على العتبة
     threshold = 0.58 * LEARNING_DATA["weight1"] 
     
     side = "WAIT"
@@ -302,7 +294,6 @@ async def api_decision2():
     c_last = c1[-1]
     c_prev = c1[-2]
 
-    # تطبيق وزن التعلم
     margin = 10.0 * LEARNING_DATA["weight2"] 
     
     side = "WAIT"
@@ -322,3 +313,13 @@ async def api_decision2():
     _log_prediction(2, side, trade["entry"], trade["tp"], trade["sl"], reason)
     
     return {"price": round(price, 2), "side": side, "reason": reason, "trend_line": round(trend_line, 2), "learning": LEARNING_DATA, **trade}
+
+# مسار جديد لجلب السجلات الكاملة
+@app.get("/api/logs")
+def get_logs():
+    return {
+        "win1": LEARNING_DATA.get("win1", 0), "loss1": LEARNING_DATA.get("loss1", 0),
+        "win2": LEARNING_DATA.get("win2", 0), "loss2": LEARNING_DATA.get("loss2", 0),
+        "history1": LEARNING_DATA.get("history1", []),
+        "history2": LEARNING_DATA.get("history2", [])
+    }
