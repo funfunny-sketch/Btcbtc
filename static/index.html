@@ -1,194 +1,318 @@
-<!doctype html>
-<html lang="ar" dir="rtl">
-<head>
-<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>AI Signal Hunter</title>
-<script src="https://s3.tradingview.com/tv.js"></script>
-<style>
-:root{--bg:#0b1020;--panel:#121a2d;--line:#283652;--text:#edf3ff;--muted:#9eacc7;--green:#25c58a;--red:#ff6375;--blue:#74a7ff;--gold:#e6bc68}
-*{box-sizing:border-box}body{margin:0;background:linear-gradient(145deg,#0b1020,#101b31);color:var(--text);font-family:system-ui,-apple-system,Segoe UI,Tahoma,Arial,sans-serif}
-header{padding:22px 4vw;border-bottom:1px solid var(--line);display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
-h1{font-size:clamp(22px,3vw,32px);margin:0}h2{font-size:18px;margin:0 0 14px}.sub{color:var(--muted);font-size:13px;margin-top:5px}
-.wrap{max-width:1440px;margin:auto;padding:22px 4vw 50px}.row{display:grid;grid-template-columns:repeat(12,1fr);gap:14px;margin-bottom:14px}.card{background:rgba(18,26,45,.94);border:1px solid var(--line);border-radius:16px;padding:17px;min-width:0}
-.c3{grid-column:span 3}.c4{grid-column:span 4}.c5{grid-column:span 5}.c6{grid-column:span 6}.c7{grid-column:span 7}.c8{grid-column:span 8}.c12{grid-column:span 12}
-.kicker{color:var(--muted);font-size:12px}.value{font-size:26px;font-weight:750;letter-spacing:-.5px;margin-top:7px}.green{color:var(--green)}.red{color:var(--red)}.gold{color:var(--gold)}
-.pill{display:inline-flex;align-items:center;gap:6px;border:1px solid var(--line);border-radius:999px;padding:6px 10px;font-size:12px;color:var(--muted)}
-.dot{width:7px;height:7px;border-radius:50%;background:var(--green);display:inline-block}
-.chart{height:400px;border-radius:10px;overflow:hidden;background:#0c1426}.chart iframe{width:100%;height:100%;border:0}
-.metric{display:flex;justify-content:space-between;padding:9px 0;border-bottom:1px solid #24304a;font-size:13px}.metric:last-child{border-bottom:0}
-.notice{background:#30291a;border:1px solid #66562d;color:#f6d998;padding:12px 14px;border-radius:12px;font-size:13px;line-height:1.7}
-.small{font-size:12px;color:var(--muted);line-height:1.7}
-/* نافذة القرار */
-.dp{background:linear-gradient(135deg,#0f1a2e,#13203a);border:2px solid #2b4a76;text-align:center;margin-bottom:15px;}
-.dp.wait{border-color:#64748b}
-.dp.buy{border-color:#25c58a;box-shadow:0 0 20px rgba(37,197,138,.15)}
-.dp.sell{border-color:#ff6375;box-shadow:0 0 20px rgba(255,99,117,.15)}
-.dp-title{font-size:16px;color:var(--muted);letter-spacing:.5px;margin-bottom:10px}
-.dp-verdict{font-size:28px;font-weight:800;letter-spacing:-1px;margin:15px 0}
-.dp-grid{display:grid;grid-template-columns:1fr 1fr 1fr;gap:15px;margin-top:20px;text-align:right}
-.dp-box{background:rgba(0,0,0,.25);border-radius:12px;padding:15px;border:1px solid rgba(255,255,255,.05);text-align:center}
-.dp-box h4{margin:0 0 8px;font-size:14px;color:var(--muted);font-weight:500}
-.dp-box .v{font-size:24px;font-weight:800}
-.dp-box .sub{font-size:13px;margin-top:5px;color:var(--muted)}
-/* السجل مع شريط تمرير */
-.log-container {
-  max-height: 400px;
-  overflow-y: auto;
-  border: 1px solid var(--line);
-  border-radius: 8px;
-}
-.log-table{width:100%;border-collapse:collapse;font-size:12px;}
-.log-table th, .log-table td{padding:8px;border-bottom:1px solid var(--line);text-align:center;}
-.log-table th{color:var(--muted);font-weight:500;background:var(--panel);position:sticky;top:0;}
-@media(max-width:900px){.c3,.c4,.c5,.c6,.c7,.c8{grid-column:span 12}.chart{height:330px}.value{font-size:23px}.dp-grid{grid-template-columns:1fr}}
-</style></head>
-<body>
-<header><div><h1>AI Signal Hunter <span style="color:var(--blue)">₿</span></h1><div class="sub">نظام التعلم الذاتي المزدوج</div></div><div class="controls"><span class="pill"><span class="dot"></span> Bybit Futures</span><span class="pill" id="wsstate">جاري الاتصال...</span></div></header>
-<main class="wrap">
-<div class="notice" style="margin-bottom:15px"><b>تنبيه:</b> هدف الربح 10%، ووقف الخسارة 5% (رافعة 10x). النظام يتعلم من أخطائه تلقائياً ويعدل حساسية الإشارات.</div>
+import asyncio
+import json
+import math
+import os
+import time
+from contextlib import asynccontextmanager
+from pathlib import Path
+from typing import Optional
 
-<div class="row">
-<div class="card c3"><div class="kicker">السعر الحالي</div><div class="value" id="price">—</div><div class="sub" id="priceTime">—</div></div>
-<div class="card c3"><div class="kicker">حالة النظام</div><div class="value" style="font-size:20px" id="status">—</div><div class="sub">الاتصال</div></div>
-<div class="card c6"><div class="kicker">إحصائيات التعلم الذاتي</div>
-  <div class="metric"><span>النافذة 1 (AI):</span><b class="green" id="w1">—</b> / <b class="red" id="l1">—</b></div>
-  <div class="metric"><span>النافذة 2 (كسر الترند):</span><b class="green" id="w2">—</b> / <b class="red" id="l2">—</b></div>
-</div>
-</div>
+import httpx
+import numpy as np
+from dotenv import load_dotenv
+from fastapi import FastAPI, HTTPException, Query
+from fastapi.responses import FileResponse
+from fastapi.staticfiles import StaticFiles
 
-<!-- النافذة الأولى -->
-<div class="card c12 dp wait" id="dp-panel1">
-  <div class="dp-title">🧠 النافذة 1: الذكاء الاصطناعي والسيولة</div>
-  <div class="dp-verdict" id="dp-verdict1">جاري التحليل...</div>
-  <div id="dp-reason1" class="small" style="font-size:14px; color:var(--gold); margin-bottom:15px;"></div>
-  
-  <div class="dp-grid" id="dp-body1" style="display:none;">
-    <div class="dp-box"><h4>سعر الدخول</h4><div class="v" id="d-entry1">—</div><div class="sub">ادخل بالسعر الحالي</div></div>
-    <div class="dp-box"><h4>الهدف (أخذ الأرباح)</h4><div class="v green" id="d-tp1">—</div><div class="sub" id="d-tp-info1">—</div></div>
-    <div class="dp-box"><h4>وقف الخسارة</h4><div class="v red" id="d-sl1">—</div><div class="sub" id="d-sl-info1">—</div></div>
-  </div>
-</div>
+import model
 
-<!-- النافذة الثانية -->
-<div class="card c12 dp wait" id="dp-panel2">
-  <div class="dp-title">📈 النافذة 2: كسر خط الاتجاه (15 دقيقة)</div>
-  <div class="dp-verdict" id="dp-verdict2">جاري التحليل...</div>
-  <div id="dp-reason2" class="small" style="font-size:14px; color:var(--gold); margin-bottom:15px;"></div>
-  
-  <div class="dp-grid" id="dp-body2" style="display:none;">
-    <div class="dp-box"><h4>سعر الدخول</h4><div class="v" id="d-entry2">—</div><div class="sub">ادخل بالسعر الحالي</div></div>
-    <div class="dp-box"><h4>الهدف (أخذ الأرباح)</h4><div class="v green" id="d-tp2">—</div><div class="sub" id="d-tp-info2">—</div></div>
-    <div class="dp-box"><h4>وقف الخسارة</h4><div class="v red" id="d-sl2">—</div><div class="sub" id="d-sl-info2">—</div></div>
-  </div>
-</div>
+load_dotenv()
+BASE = Path(__file__).parent
+STATIC_DIR = BASE / "static"
+DATA_DIR = BASE / "data"
+STATE_FILE = DATA_DIR / "model_state.json"
+LEARN_FILE = DATA_DIR / "self_learning.json"
 
-<div class="row">
-<div class="card c6"><h2>سجل النافذة 1 (AI) <span class="small">(كل السجلات)</span></h2><div class="log-container" id="log1"></div></div>
-<div class="card c6"><h2>سجل النافذة 2 (كسر الترند) <span class="small">(كل السجلات)</span></h2><div class="log-container" id="log2"></div></div>
-</div>
+BYBIT = "https://api.bybit.com"
+INTERVALS = {"1m": "1", "3m": "3", "5m": "5", "15m": "15", "30m": "30", "1h": "60", "4h": "240"}
+INTERVAL_MS = {"1m": 60_000, "3m": 180_000, "5m": 300_000, "15m": 900_000, "30m": 1_800_000, "1h": 3_600_000, "4h": 14_400_000}
 
-<div class="row">
-<div class="card c12"><h2>الرسم البياني</h2><div class="chart" id="tvchart"></div></div>
-</div>
-</main>
+STATES = {h: model.new_state(h) for h in model.HORIZONS}
+_cache = {}
 
-<script>
-const $=id=>document.getElementById(id);
-let ws=null;
-const fmt=n=>Number.isFinite(Number(n))?Number(n).toLocaleString('en-US',{maximumFractionDigits:2}):'—';
-
-function setPrice(p){
-  $('price').textContent=fmt(p)+' USDT';
-  $('priceTime').textContent='آخر تحديث: '+new Date().toLocaleTimeString('ar');
+# ==========================================
+# 1. نظام السجلات والتعلم الذاتي
+# ==========================================
+LEARNING_DATA = {
+    "win1": 0, "loss1": 0, "win2": 0, "loss2": 0, 
+    "history1": [], "history2": [],
+    "last_trade_time1": 0, "last_trade_time2": 0
 }
 
-function connectWS(){
-  try {
-    ws = new WebSocket('wss://stream.bybit.com/v5/public/linear');
-    ws.onopen = () => { $('wsstate').textContent = 'متصل · Bybit'; $('status').textContent = 'متصل'; ws.send(JSON.stringify({ op: 'subscribe', args: ['tickers.BTCUSDT'] })); };
-    ws.onmessage = e => { const msg = JSON.parse(e.data); const d = msg && msg.data; if (d && d.lastPrice) setPrice(d.lastPrice); };
-    ws.onclose = () => { $('wsstate').textContent = 'انقطع'; $('status').textContent = 'انقطع'; setTimeout(connectWS, 3000); };
-  } catch(e) {}
-}
+def _load_learning():
+    global LEARNING_DATA
+    try:
+        if LEARN_FILE.exists():
+            LEARNING_DATA.update(json.loads(LEARN_FILE.read_text()))
+    except Exception:
+        pass
 
-function initTV(){if(window.TradingView){new TradingView.widget({autosize:true,symbol:'BYBIT:BTCUSDT.P',interval:'15',timezone:'Asia/Dubai',theme:'dark',style:'1',locale:'ar_AE',container_id:'tvchart'});}}
+def _save_learning():
+    try:
+        DATA_DIR.mkdir(exist_ok=True)
+        LEARN_FILE.write_text(json.dumps(LEARNING_DATA, ensure_ascii=False, indent=2))
+    except Exception:
+        pass
 
-function renderBox(d, panelId, verdictId, reasonId, bodyId, entryId, tpId, tpInfoId, slId, slInfoId) {
-    const panel = $(panelId);
-    const verdict = $(verdictId);
-    const reason = $(reasonId);
-    const body = $(bodyId);
+def _log_prediction(window_id, side, entry, tp, sl, reason):
+    global LEARNING_DATA
+    # نأخذ وقت الانتهاء (10 دقائق من الآن)
+    expire_time = int(time.time()) + 600 
     
-    panel.className = 'card c12 dp ' + (d.side === 'BUY' ? 'buy' : d.side === 'SELL' ? 'sell' : 'wait');
-    
-    if (d.side === 'WAIT') {
-      verdict.textContent = 'انتظار (WAIT)';
-      verdict.style.color = '#9eacc7';
-      reason.textContent = d.reason;
-      body.style.display = 'none';
-    } else {
-      verdict.textContent = d.side === 'BUY' ? 'شراء (BUY)' : 'بيع (SELL)';
-      verdict.style.color = d.side === 'BUY' ? '#25c58a' : '#ff6375';
-      reason.textContent = d.reason;
-      body.style.display = 'grid';
-      
-      $(entryId).textContent = fmt(d.entry);
-      $(tpId).textContent = fmt(d.tp);
-      $(tpInfoId).innerHTML = `<b class="green">+$${d.profit_usd}</b> (ربح 10%)`;
-      $(slId).textContent = fmt(d.sl);
-      $(slInfoId).innerHTML = `<b class="red">-$${d.loss_usd}</b> (خسارة 5%)`;
+    record = {
+        "id": f"{window_id}_{int(time.time())}",
+        "time": int(time.time()),
+        "expire_time": expire_time,
+        "side": side,
+        "entry": entry,
+        "tp": tp,
+        "sl": sl,
+        "reason": reason,
+        "result": "pending",
+        "close_price": None
     }
-}
+    key = f"history{window_id}"
+    LEARNING_DATA[key].insert(0, record) 
+    LEARNING_DATA[f"last_trade_time{window_id}"] = int(time.time())
+    _save_learning()
 
-function renderLog(history, containerId) {
-    if (!history || !history.length) {
-        $(containerId).innerHTML = '<div class="small" style="padding:10px;">لا توجد تنبؤات بعد.</div>';
-        return;
+# ==========================================
+# 2. دوال مساعدة
+# ==========================================
+def _row_to_candle(row, step_ms):
+    return {
+        "time": int(int(row[0]) // 1000), "open": float(row[1]), "high": float(row[2]),
+        "low": float(row[3]), "close": float(row[4]), "volume": float(row[5]),
+        "closeTime": int(row[0]) + step_ms - 1, "quoteVolume": float(row[6]), "trades": None,
     }
-    let html = `<table class="log-table"><thead><tr><th>الوقت</th><th>الاتجاه</th><th>الدخول</th><th>الهدف</th><th>النتيجة</th></tr></thead><tbody>`;
-    
-    // عرض كل السجلات (لأننا نستخدم scroll)
-    history.forEach(h => { 
-        let res = h.result === 'win' ? '<span class="green">نجح</span>' : h.result === 'loss' ? '<span class="red">فشل</span>' : '<span class="gold">معلق</span>';
-        let time = new Date(h.time * 1000).toLocaleString('ar');
-        html += `<tr><td>${time}</td><td>${h.side}</td><td>${fmt(h.entry)}</td><td>${fmt(h.tp)}</td><td>${res}</td></tr>`;
-    });
-    html += `</tbody></table>`;
-    $(containerId).innerHTML = html;
-}
 
-async function refreshDecisions(){
-  try {
-    // النافذة 1
-    const r1 = await fetch('/api/decision1');
-    const d1 = await r1.json();
-    renderBox(d1, 'dp-panel1', 'dp-verdict1', 'dp-reason1', 'dp-body1', 'd-entry1', 'd-tp1', 'd-tp-info1', 'd-sl1', 'd-sl-info1');
-    
-    // النافذة 2
-    const r2 = await fetch('/api/decision2');
-    const d2 = await r2.json();
-    renderBox(d2, 'dp-panel2', 'dp-verdict2', 'dp-reason2', 'dp-body2', 'd-entry2', 'd-tp2', 'd-tp-info2', 'd-sl2', 'd-sl-info2');
+async def bybit_get(client, path, params):
+    r = await client.get(f"{BYBIT}{path}", params=params)
+    r.raise_for_status()
+    payload = r.json()
+    if payload.get("retCode") != 0:
+        raise HTTPException(502, f"Bybit error: {payload.get('retMsg', 'unknown error')}")
+    return payload.get("result", {})
 
-    // جلب السجلات الكاملة
-    const rLogs = await fetch('/api/logs');
-    const logs = await rLogs.json();
+async def fetch_candles(interval: str, total: int, ttl=0):
+    key = (interval, total)
+    hit = _cache.get(key)
+    if hit and ttl and time.time() - hit[0] < ttl:
+        return hit[1]
+    step_ms = INTERVAL_MS[interval]
+    bybit_interval = INTERVALS[interval]
+    out, end = [], None
+    async with httpx.AsyncClient(timeout=20) as client:
+        while len(out) < total:
+            params = {"category": "linear", "symbol": "BTCUSDT", "interval": bybit_interval, "limit": min(1000, total - len(out))}
+            if end is not None:
+                params["end"] = end
+            res = await bybit_get(client, "/v5/market/kline", params)
+            rows = res.get("list", [])
+            if not rows:
+                break
+            page = sorted((_row_to_candle(r, step_ms) for r in rows), key=lambda c: c["time"])
+            out = page + out
+            end = page[0]["time"] * 1000 - 1
+            if len(rows) < 2:
+                break
+    seen, uniq = set(), []
+    for c in out:
+        if c["time"] not in seen:
+            seen.add(c["time"])
+            uniq.append(c)
+    uniq.sort(key=lambda c: c["time"])
+    _cache[key] = (time.time(), uniq)
+    return uniq
+
+def closed_only(candles, interval="1m"):
+    now = time.time()
+    sec = INTERVAL_MS[interval] // 1000
+    return [c for c in candles if c["time"] + sec <= now]
+
+# ==========================================
+# 3. الخلفية: حلقة تقييم النتائج بعد 10 دقائق
+# ==========================================
+async def learning_loop():
+    await asyncio.sleep(15)
+    while True:
+        try:
+            candles_1m = closed_only(await fetch_candles("1m", 50), "1m")
+            if len(candles_1m) > 10:
+                current_price = candles_1m[-1]["close"]
+                now_ts = int(time.time())
+                
+                for w_id in [1, 2]:
+                    key = f"history{w_id}"
+                    win_key = f"win{w_id}"
+                    loss_key = f"loss{w_id}"
+                    
+                    for record in LEARNING_DATA[key]:
+                        if record["result"] == "pending" and now_ts >= record["expire_time"]:
+                            # حان وقت التقييم
+                            is_win = False
+                            if record["side"] == "BUY":
+                                is_win = current_price >= record["tp"]
+                            else:
+                                is_win = current_price <= record["tp"]
+                            
+                            record["result"] = "win" if is_win else "loss"
+                            record["close_price"] = current_price
+                            
+                            if is_win:
+                                LEARNING_DATA[win_key] += 1
+                            else:
+                                LEARNING_DATA[loss_key] += 1
+            _save_learning()
+        except Exception as exc:
+            print("learning_loop error:", exc)
+        await asyncio.sleep(60)
+
+@asynccontextmanager
+async def lifespan(app):
+    _load_learning()
+    tasks = [asyncio.create_task(learning_loop())]
+    yield
+    for t in tasks:
+        t.cancel()
+
+app = FastAPI(title="AI Signal Hunter", version="5.0", lifespan=lifespan)
+if STATIC_DIR.is_dir():
+    app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
+
+# ==========================================
+# 4. المسارات
+# ==========================================
+@app.get("/")
+def home():
+    for candidate in (STATIC_DIR / "index.html", BASE / "index.html"):
+        if candidate.is_file():
+            return FileResponse(candidate)
+    raise HTTPException(404, "index.html not found")
+
+@app.get("/api/ticker")
+async def ticker():
+    async with httpx.AsyncClient(timeout=10) as client:
+        res = await bybit_get(client, "/v5/market/tickers", {"category": "linear", "symbol": "BTCUSDT"})
+    rows = res.get("list", [])
+    return {"symbol": "BTCUSDT", "price": rows[0]["lastPrice"]} if rows else {}
+
+async def _get_orderbook_imbalance() -> float:
+    try:
+        async with httpx.AsyncClient(timeout=5) as client:
+            res = await bybit_get(client, "/v5/market/orderbook", {"category": "linear", "symbol": "BTCUSDT", "limit": 50})
+        bids, asks = res.get("b", []), res.get("a", [])
+        if not bids or not asks: return 0
+        bid_vol = sum(float(b[1]) for b in bids[:10])
+        ask_vol = sum(float(a[1]) for a in asks[:10])
+        return round((bid_vol - ask_vol) / (bid_vol + ask_vol), 3) if (bid_vol + ask_vol) else 0
+    except Exception:
+        return 0
+
+def _calc_trade_params(price, side, capital=100.0, leverage=10.0):
+    position_size = capital * leverage
+    tp_pct = 10.0 / leverage 
+    sl_pct = 5.0 / leverage 
+
+    if side == "BUY":
+        sl = price * (1 - sl_pct/100)
+        tp = price * (1 + tp_pct/100)
+    else:
+        sl = price * (1 + sl_pct/100)
+        tp = price * (1 - tp_pct/100)
+
+    profit_usd = (position_size * (tp_pct/100)) - (position_size * 0.0011)
+    loss_usd = position_size * (sl_pct/100)
     
-    if (logs) {
-        $('w1').textContent = logs.win1 || 0;
-        $('l1').textContent = logs.loss1 || 0;
-        renderLog(logs.history1, 'log1');
-        
-        $('w2').textContent = logs.win2 || 0;
-        $('l2').textContent = logs.loss2 || 0;
-        renderLog(logs.history2, 'log2');
+    return {"entry": round(price, 2), "tp": round(tp, 2), "sl": round(sl, 2), "profit_usd": round(profit_usd, 2), "loss_usd": round(loss_usd, 2)}
+
+# ==========================================
+# 5. قرارات الشراء (مع قيود الزمن)
+# ==========================================
+@app.get("/api/decision1")
+async def api_decision1():
+    try:
+        candles = closed_only(await fetch_candles("1m", 400, ttl=5), "1m")
+        if len(candles) < 120: raise Exception("Not enough candles")
+    except Exception as exc:
+        raise HTTPException(502, f"Error: {exc}")
+
+    price = float(candles[-1]["close"])
+    ofi = await _get_orderbook_imbalance()
+    
+    # شروط صارمة: نحتاج زخماً وسيولة
+    ret1 = (candles[-1]["close"] - candles[-2]["close"]) / candles[-2]["close"]
+    ret3 = (candles[-1]["close"] - candles[-4]["close"]) / candles[-4]["close"]
+    score = (ofi * 0.5) + (ret1 * 100 * 0.3) + (ret3 * 100 * 0.2)
+    ai_prob = 1 / (1 + math.exp(-score * 10))
+
+    # منع تكرار الصفقات السريعة
+    time_since_last = time.time() - LEARNING_DATA["last_trade_time1"]
+    
+    side = "WAIT"
+    reason = "انتظار — جودة الإشارة منخفضة"
+    
+    # شروط صارمة: AI > 65%، سيولة > 0.2
+    if ai_prob > 0.65 and ofi > 0.2 and time_since_last > 600:
+        side = "BUY"
+        reason = f"إشارة قوية (AI: {round(ai_prob*100)}% + سيولة عالية)"
+    elif ai_prob < 0.35 and ofi < -0.2 and time_since_last > 600:
+        side = "SELL"
+        reason = f"إشارة قوية (AI: {round((1-ai_prob)*100)}% + سيولة عالية)"
+    elif time_since_last <= 600 and ai_prob > 0.65:
+        reason = "انتظار — لدينا صفقة نشطة بالفعل (مهلة 10 دقائق)"
+
+    if side == "WAIT":
+        return {"price": round(price, 2), "side": "WAIT", "reason": reason, "learning": LEARNING_DATA}
+
+    trade = _calc_trade_params(price, side)
+    _log_prediction(1, side, trade["entry"], trade["tp"], trade["sl"], reason)
+    
+    return {"price": round(price, 2), "side": side, "reason": reason, "learning": LEARNING_DATA, **trade}
+
+@app.get("/api/decision2")
+async def api_decision2():
+    try:
+        c15 = closed_only(await fetch_candles("15m", 100, ttl=30), "15m")
+        c1 = closed_only(await fetch_candles("1m", 100, ttl=5), "1m")
+        if len(c15) < 20 or len(c1) < 5: raise Exception("Not enough candles")
+    except Exception as exc:
+        raise HTTPException(502, f"Error: {exc}")
+
+    price = float(c1[-1]["close"])
+    closes_15 = [c["close"] for c in c15[-20:]]
+    trend_line = sum(closes_15) / len(closes_15)
+    
+    c_last = c1[-1]
+    c_prev = c1[-2]
+
+    # منع تكرار الصفقات
+    time_since_last = time.time() - LEARNING_DATA["last_trade_time2"]
+    
+    side = "WAIT"
+    reason = "انتظر — لم يتم كسر الاتجاه بقوة"
+    
+    # شروط الكسر الصاعد (مع هامش أمان 15 نقطة)
+    if c_last["close"] > trend_line + 15 and c_prev["close"] > trend_line and time_since_last > 600:
+        side = "BUY"
+        reason = f"كسر صاعد مؤكد (فوق خط 15د)"
+    elif c_last["close"] < trend_line - 15 and c_prev["close"] < trend_line and time_since_last > 600:
+        side = "SELL"
+        reason = f"كسر هابط مؤكد (تحت خط 15د)"
+
+    if side == "WAIT":
+        return {"price": round(price, 2), "side": "WAIT", "reason": reason, "trend_line": round(trend_line, 2), "learning": LEARNING_DATA}
+
+    trade = _calc_trade_params(price, side)
+    _log_prediction(2, side, trade["entry"], trade["tp"], trade["sl"], reason)
+    
+    return {"price": round(price, 2), "side": side, "reason": reason, "trend_line": round(trend_line, 2), "learning": LEARNING_DATA, **trade}
+
+@app.get("/api/logs")
+def get_logs():
+    return {
+        "win1": LEARNING_DATA.get("win1", 0), "loss1": LEARNING_DATA.get("loss1", 0),
+        "win2": LEARNING_DATA.get("win2", 0), "loss2": LEARNING_DATA.get("loss2", 0),
+        "history1": LEARNING_DATA.get("history1", []),
+        "history2": LEARNING_DATA.get("history2", [])
     }
-  } catch(e) {
-    console.log("Error fetching decisions:", e);
-  }
-}
-
-connectWS(); initTV(); refreshDecisions();
-setInterval(refreshDecisions, 10000); 
-</script>
-</body>
-</html>
