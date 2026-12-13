@@ -18,7 +18,6 @@ h1{font-size:clamp(22px,3vw,32px);margin:0}h2{font-size:18px;margin:0 0 14px}.su
 .metric{display:flex;justify-content:space-between;padding:9px 0;border-bottom:1px solid #24304a;font-size:13px}.metric:last-child{border-bottom:0}
 .notice{background:#30291a;border:1px solid #66562d;color:#f6d998;padding:12px 14px;border-radius:12px;font-size:13px;line-height:1.7}
 .small{font-size:12px;color:var(--muted);line-height:1.7}
-/* نافذة القرار */
 .dp{background:linear-gradient(135deg,#0f1a2e,#13203a);border:2px solid #2b4a76;text-align:center;margin-bottom:15px;}
 .dp.wait{border-color:#64748b}
 .dp.buy{border-color:#25c58a;box-shadow:0 0 20px rgba(37,197,138,.15)}
@@ -30,7 +29,6 @@ h1{font-size:clamp(22px,3vw,32px);margin:0}h2{font-size:18px;margin:0 0 14px}.su
 .dp-box h4{margin:0 0 8px;font-size:14px;color:var(--muted);font-weight:500}
 .dp-box .v{font-size:24px;font-weight:800}
 .dp-box .sub{font-size:13px;margin-top:5px;color:var(--muted)}
-/* السجل */
 .log-container { max-height: 400px; overflow-y: auto; border: 1px solid var(--line); border-radius: 8px; }
 .log-table{width:100%;border-collapse:collapse;font-size:12px;}
 .log-table th, .log-table td{padding:8px;border-bottom:1px solid var(--line);text-align:center;}
@@ -41,41 +39,37 @@ h1{font-size:clamp(22px,3vw,32px);margin:0}h2{font-size:18px;margin:0 0 14px}.su
 @media(max-width:900px){.c3,.c6{grid-column:span 12}.chart{height:330px}.value{font-size:23px}.dp-grid{grid-template-columns:1fr}}
 </style></head>
 <body>
-<header><div><h1>AI Signal Hunter <span style="color:var(--blue)">₿</span></h1><div class="sub">نظام صيد الفرص النادرة</div></div><div class="controls"><span class="pill"><span class="dot"></span> Bybit Futures</span><span class="pill" id="wsstate">جاري الاتصال...</span></div></header>
+<header><div><h1>AI Signal Hunter <span style="color:var(--blue)">₿</span></h1><div class="sub">نظام التحقق التاريخي المزدوج</div></div><div class="controls"><span class="pill"><span class="dot"></span> Bybit Futures</span><span class="pill" id="wsstate">جاري الاتصال...</span></div></header>
 <main class="wrap">
-<div class="notice" style="margin-bottom:15px"><b>تنبيه:</b> النظام ينتظر إشارات قوية جداً (نسبة نجاح عالية). لن يسجل صفقة جديدة إلا بعد انتهاء مهلة 10 دقائق للصفقة السابقة. الهدف 10% والوقف 5%.</div>
+<div class="notice" style="margin-bottom:15px"><b>تنبيه:</b> النظام يرفض أي صفقة إذا كانت نسبة نجاحها التاريخية (آخر 15 يوماً) أقل من 60%. الهدف 10% والوقف 5%.</div>
 
 <div class="row">
 <div class="card c3"><div class="kicker">السعر الحالي</div><div class="value" id="price">—</div><div class="sub" id="priceTime">—</div></div>
 <div class="card c3"><div class="kicker">حالة النظام</div><div class="value" style="font-size:20px" id="status">—</div><div class="sub">الاتصال</div></div>
-<div class="card c6"><div class="kicker">إحصائيات النجاح</div>
+<div class="card c6"><div class="kicker">إحصائيات النجاح (مباشر)</div>
   <div class="metric"><span>النافذة 1 (AI):</span><b class="green" id="w1">—</b> / <b class="red" id="l1">—</b></div>
   <div class="metric"><span>النافذة 2 (كسر الترند):</span><b class="green" id="w2">—</b> / <b class="red" id="l2">—</b></div>
 </div>
 </div>
 
-<!-- النافذة الأولى -->
 <div class="card c12 dp wait" id="dp-panel1">
-  <div class="dp-title">🧠 النافذة 1: الذكاء الاصطناعي (إشارات نادرة)</div>
+  <div class="dp-title">🧠 النافذة 1: AI + تحقق تاريخي</div>
   <div class="dp-verdict" id="dp-verdict1">جاري التحليل...</div>
   <div id="dp-reason1" class="small" style="font-size:14px; color:var(--gold); margin-bottom:15px;"></div>
-  
   <div class="dp-grid" id="dp-body1" style="display:none;">
-    <div class="dp-box"><h4>سعر الدخول</h4><div class="v" id="d-entry1">—</div><div class="sub">ادخل بالسعر الحالي</div></div>
-    <div class="dp-box"><h4>الهدف (أخذ الأرباح)</h4><div class="v green" id="d-tp1">—</div><div class="sub" id="d-tp-info1">—</div></div>
+    <div class="dp-box"><h4>سعر الدخول</h4><div class="v" id="d-entry1">—</div></div>
+    <div class="dp-box"><h4>الهدف (TP)</h4><div class="v green" id="d-tp1">—</div><div class="sub" id="d-tp-info1">—</div></div>
     <div class="dp-box"><h4>وقف الخسارة</h4><div class="v red" id="d-sl1">—</div><div class="sub" id="d-sl-info1">—</div></div>
   </div>
 </div>
 
-<!-- النافذة الثانية -->
 <div class="card c12 dp wait" id="dp-panel2">
-  <div class="dp-title">📈 النافذة 2: كسر خط الاتجاه (15 دقيقة)</div>
+  <div class="dp-title">📈 النافذة 2: كسر خط الترند (15د) + تحقق تاريخي</div>
   <div class="dp-verdict" id="dp-verdict2">جاري التحليل...</div>
   <div id="dp-reason2" class="small" style="font-size:14px; color:var(--gold); margin-bottom:15px;"></div>
-  
   <div class="dp-grid" id="dp-body2" style="display:none;">
-    <div class="dp-box"><h4>سعر الدخول</h4><div class="v" id="d-entry2">—</div><div class="sub">ادخل بالسعر الحالي</div></div>
-    <div class="dp-box"><h4>الهدف (أخذ الأرباح)</h4><div class="v green" id="d-tp2">—</div><div class="sub" id="d-tp-info2">—</div></div>
+    <div class="dp-box"><h4>سعر الدخول</h4><div class="v" id="d-entry2">—</div></div>
+    <div class="dp-box"><h4>الهدف (TP)</h4><div class="v green" id="d-tp2">—</div><div class="sub" id="d-tp-info2">—</div></div>
     <div class="dp-box"><h4>وقف الخسارة</h4><div class="v red" id="d-sl2">—</div><div class="sub" id="d-sl-info2">—</div></div>
   </div>
 </div>
@@ -95,15 +89,12 @@ const $=id=>document.getElementById(id);
 let ws=null;
 const fmt=n=>Number.isFinite(Number(n))?Number(n).toLocaleString('en-US',{maximumFractionDigits:2}):'—';
 
-function setPrice(p){
-  $('price').textContent=fmt(p)+' USDT';
-  $('priceTime').textContent='آخر تحديث: '+new Date().toLocaleTimeString('ar');
-}
+function setPrice(p){ $('price').textContent=fmt(p)+' USDT'; $('priceTime').textContent='آخر تحديث: '+new Date().toLocaleTimeString('ar'); }
 
 function connectWS(){
   try {
     ws = new WebSocket('wss://stream.bybit.com/v5/public/linear');
-    ws.onopen = () => { $('wsstate').textContent = 'متصل · Bybit'; $('status').textContent = 'متصل'; ws.send(JSON.stringify({ op: 'subscribe', args: ['tickers.BTCUSDT'] })); };
+    ws.onopen = () => { $('wsstate').textContent = 'متصل'; $('status').textContent = 'متصل'; ws.send(JSON.stringify({ op: 'subscribe', args: ['tickers.BTCUSDT'] })); };
     ws.onmessage = e => { const msg = JSON.parse(e.data); const d = msg && msg.data; if (d && d.lastPrice) setPrice(d.lastPrice); };
     ws.onclose = () => { $('wsstate').textContent = 'انقطع'; $('status').textContent = 'انقطع'; setTimeout(connectWS, 3000); };
   } catch(e) {}
@@ -113,11 +104,10 @@ function initTV(){if(window.TradingView){new TradingView.widget({autosize:true,s
 
 function renderBox(d, panelId, verdictId, reasonId, bodyId, entryId, tpId, tpInfoId, slId, slInfoId) {
     const panel = $(panelId);
+    panel.className = 'card c12 dp ' + (d.side === 'BUY' ? 'buy' : d.side === 'SELL' ? 'sell' : 'wait');
     const verdict = $(verdictId);
     const reason = $(reasonId);
     const body = $(bodyId);
-    
-    panel.className = 'card c12 dp ' + (d.side === 'BUY' ? 'buy' : d.side === 'SELL' ? 'sell' : 'wait');
     
     if (d.side === 'WAIT') {
       verdict.textContent = 'انتظار (WAIT)';
@@ -129,7 +119,6 @@ function renderBox(d, panelId, verdictId, reasonId, bodyId, entryId, tpId, tpInf
       verdict.style.color = d.side === 'BUY' ? '#25c58a' : '#ff6375';
       reason.textContent = d.reason;
       body.style.display = 'grid';
-      
       $(entryId).textContent = fmt(d.entry);
       $(tpId).textContent = fmt(d.tp);
       $(tpInfoId).innerHTML = `<b class="green">+$${d.profit_usd}</b> (ربح 10%)`;
@@ -143,29 +132,13 @@ function renderLog(history, containerId) {
         $(containerId).innerHTML = '<div class="small" style="padding:10px;">لا توجد تنبؤات بعد.</div>';
         return;
     }
-    let html = `<table class="log-table"><thead><tr><th>الوقت</th><th>الاتجاه</th><th>الدخول</th><th>الهدف</th><th>النتيجة</th><th>الربح</th></tr></thead><tbody>`;
-    
+    let html = `<table class="log-table"><thead><tr><th>الوقت</th><th>الاتجاه</th><th>الدخول</th><th>تاريخياً</th><th>النتيجة</th><th>الربح</th></tr></thead><tbody>`;
     history.forEach(h => { 
-        let res = '';
-        let profitClass = '';
-        let profitVal = '—';
-        
-        if (h.result === 'win') {
-            res = '<span class="status-win">نجح</span>';
-            profitClass = 'green';
-            profitVal = '+10%';
-        } else if (h.result === 'loss') {
-            res = '<span class="status-loss">فشل</span>';
-            profitClass = 'red';
-            profitVal = '-5%';
-        } else {
-            res = '<span class="status-pending">معلق (10 دقائق)</span>';
-            profitClass = 'gold';
-            profitVal = '...';
-        }
-        
+        let res = h.result === 'win' ? '<span class="status-win">نجح</span>' : h.result === 'loss' ? '<span class="status-loss">فشل</span>' : '<span class="status-pending">معلق</span>';
+        let profit = h.result === 'win' ? '<span class="green">+10%</span>' : h.result === 'loss' ? '<span class="red">-5%</span>' : '—';
+        let hw = h.hist_win_rate ? h.hist_win_rate + '%' : '—';
         let time = new Date(h.time * 1000).toLocaleString('ar', {hour: '2-digit', minute:'2-digit'});
-        html += `<tr><td>${time}</td><td>${h.side}</td><td>${fmt(h.entry)}</td><td>${fmt(h.tp)}</td><td>${res}</td><td class="${profitClass}">${profitVal}</td></tr>`;
+        html += `<tr><td>${time}</td><td>${h.side}</td><td>${fmt(h.entry)}</td><td class="gold">${hw}</td><td>${res}</td><td>${profit}</td></tr>`;
     });
     html += `</tbody></table>`;
     $(containerId).innerHTML = html;
@@ -173,29 +146,18 @@ function renderLog(history, containerId) {
 
 async function refreshDecisions(){
   try {
-    const r1 = await fetch('/api/decision1');
-    const d1 = await r1.json();
+    const r1 = await fetch('/api/decision1'); const d1 = await r1.json();
     renderBox(d1, 'dp-panel1', 'dp-verdict1', 'dp-reason1', 'dp-body1', 'd-entry1', 'd-tp1', 'd-tp-info1', 'd-sl1', 'd-sl-info1');
     
-    const r2 = await fetch('/api/decision2');
-    const d2 = await r2.json();
+    const r2 = await fetch('/api/decision2'); const d2 = await r2.json();
     renderBox(d2, 'dp-panel2', 'dp-verdict2', 'dp-reason2', 'dp-body2', 'd-entry2', 'd-tp2', 'd-tp-info2', 'd-sl2', 'd-sl-info2');
 
-    const rLogs = await fetch('/api/logs');
-    const logs = await rLogs.json();
-    
+    const rLogs = await fetch('/api/logs'); const logs = await rLogs.json();
     if (logs) {
-        $('w1').textContent = logs.win1 || 0;
-        $('l1').textContent = logs.loss1 || 0;
-        renderLog(logs.history1, 'log1');
-        
-        $('w2').textContent = logs.win2 || 0;
-        $('l2').textContent = logs.loss2 || 0;
-        renderLog(logs.history2, 'log2');
+        $('w1').textContent = logs.win1 || 0; $('l1').textContent = logs.loss1 || 0; renderLog(logs.history1, 'log1');
+        $('w2').textContent = logs.win2 || 0; $('l2').textContent = logs.loss2 || 0; renderLog(logs.history2, 'log2');
     }
-  } catch(e) {
-    console.log("Error fetching decisions:", e);
-  }
+  } catch(e) {}
 }
 
 connectWS(); initTV(); refreshDecisions();
