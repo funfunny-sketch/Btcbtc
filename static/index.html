@@ -39,21 +39,21 @@ h1{font-size:clamp(22px,3vw,32px);margin:0}h2{font-size:18px;margin:0 0 14px}.su
 @media(max-width:900px){.c3,.c6{grid-column:span 12}.chart{height:330px}.value{font-size:23px}.dp-grid{grid-template-columns:1fr}}
 </style></head>
 <body>
-<header><div><h1>AI Signal Hunter <span style="color:var(--blue)">₿</span></h1><div class="sub">نظام كسر الاتجاه والتحقق التاريخي</div></div><div class="controls"><span class="pill"><span class="dot"></span> Bybit Futures</span><span class="pill" id="wsstate">جاري الاتصال...</span></div></header>
+<header><div><h1>AI Signal Hunter <span style="color:var(--blue)">₿</span></h1><div class="sub">النظام العملي v8.0</div></div><div class="controls"><span class="pill"><span class="dot"></span> Bybit Futures</span><span class="pill" id="wsstate">جاري الاتصال...</span></div></header>
 <main class="wrap">
-<div class="notice" style="margin-bottom:15px"><b>تنبيه:</b> النافذة الثانية ترفض الكسور الضعيفة (تتطلب حجم تداول مرتفع وجسم شمعة قوي). الهدف 10% والوقف 5%.</div>
+<div class="notice" style="margin-bottom:15px"><b>تنبيه:</b> هذا النظام يدخل في الصفقات بناءً على انحراف السعر عن المتوسط. الهدف 10% والوقف 5%.</div>
 
 <div class="row">
 <div class="card c3"><div class="kicker">السعر الحالي</div><div class="value" id="price">—</div><div class="sub" id="priceTime">—</div></div>
 <div class="card c3"><div class="kicker">حالة النظام</div><div class="value" style="font-size:20px" id="status">—</div><div class="sub">الاتصال</div></div>
 <div class="card c6"><div class="kicker">إحصائيات النجاح (مباشر)</div>
-  <div class="metric"><span>النافذة 1 (AI):</span><b class="green" id="w1">—</b> / <b class="red" id="l1">—</b></div>
+  <div class="metric"><span>النافذة 1 (انحراف السعر):</span><b class="green" id="w1">—</b> / <b class="red" id="l1">—</b></div>
   <div class="metric"><span>النافذة 2 (كسر الترند):</span><b class="green" id="w2">—</b> / <b class="red" id="l2">—</b></div>
 </div>
 </div>
 
 <div class="card c12 dp wait" id="dp-panel1">
-  <div class="dp-title">🧠 النافذة 1: AI + تحقق تاريخي</div>
+  <div class="dp-title">🧠 النافذة 1: انحراف السعر (SMA20)</div>
   <div class="dp-verdict" id="dp-verdict1">جاري التحليل...</div>
   <div id="dp-reason1" class="small" style="font-size:14px; color:var(--gold); margin-bottom:15px;"></div>
   <div class="dp-grid" id="dp-body1" style="display:none;">
@@ -64,7 +64,7 @@ h1{font-size:clamp(22px,3vw,32px);margin:0}h2{font-size:18px;margin:0 0 14px}.su
 </div>
 
 <div class="card c12 dp wait" id="dp-panel2">
-  <div class="dp-title">📈 النافذة 2: كسر خط الترند (15د) - فلاتر صارمة</div>
+  <div class="dp-title">📈 النافذة 2: كسر خط الترند (15د)</div>
   <div class="dp-verdict" id="dp-verdict2">جاري التحليل...</div>
   <div id="dp-reason2" class="small" style="font-size:14px; color:var(--gold); margin-bottom:15px;"></div>
   <div class="dp-grid" id="dp-body2" style="display:none;">
@@ -75,8 +75,8 @@ h1{font-size:clamp(22px,3vw,32px);margin:0}h2{font-size:18px;margin:0 0 14px}.su
 </div>
 
 <div class="row">
-<div class="card c6"><h2>سجل النافذة 1 (AI)</h2><div class="log-container" id="log1"></div></div>
-<div class="card c6"><h2>سجل النافذة 2 (كسر الترند)</h2><div class="log-container" id="log2"></div></div>
+<div class="card c6"><h2>سجل النافذة 1</h2><div class="log-container" id="log1"></div></div>
+<div class="card c6"><h2>سجل النافذة 2</h2><div class="log-container" id="log2"></div></div>
 </div>
 
 <div class="row">
