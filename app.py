@@ -1,5 +1,6 @@
 import asyncio
 import json
+import math
 import os
 import time
 from contextlib import asynccontextmanager
@@ -12,7 +13,7 @@ from dotenv import load_dotenv
 from fastapi import FastAPI, HTTPException, Query
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
-from sklearn.ensemble import GradientBoostingClassifier
+
 import model
 
 load_dotenv()
@@ -99,7 +100,7 @@ def closed_only(candles):
     return [c for c in candles if c["time"] + 60 <= now]
 
 # ==========================================
-# 2. الخلفية (المراقبة الحية)
+# 2. الخلفية
 # ==========================================
 async def evaluation_loop():
     await asyncio.sleep(3)
@@ -161,7 +162,7 @@ async def lifespan(app):
     for t in tasks:
         t.cancel()
 
-app = FastAPI(title="AI Signal Hunter", version="2.3", lifespan=lifespan)
+app = FastAPI(title="AI Signal Hunter", version="2.4", lifespan=lifespan)
 if STATIC_DIR.is_dir():
     app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
 
@@ -236,27 +237,21 @@ async def _get_orderbook_imbalance() -> float:
         return 0
 
 # ==========================================
-# 5. الذكاء الاصطناعي (AI)
+# 5. الذكاء الاصطناعي (خفيف جداً - لا يستهلك الذاكرة)
 # ==========================================
 def _train_ai_model(candles: list, deriv: dict, ofi: float):
-    if len(candles) < 200: return None
-    X, y = [], []
-    for i in range(50, len(candles)-15):
-        c = candles[i]
-        ret1 = (c["close"] - candles[i-1]["close"]) / candles[i-1]["close"]
-        ret3 = (c["close"] - candles[i-3]["close"]) / candles[i-3]["close"]
-        ret5 = (c["close"] - candles[i-5]["close"]) / candles[i-5]["close"]
-        features = [ret1, ret3, ret5, ofi, deriv.get("funding_rate_pct", 0), deriv.get("long_ratio", 0.5)]
-        X.append(features)
-        future_ret = (candles[i+15]["close"] - c["close"]) / c["close"]
-        y.append(1 if future_ret > 0.001 else 0)
-    if len(X) < 50: return None
-    try:
-        clf = GradientBoostingClassifier(n_estimators=50, max_depth=3, random_state=42)
-        clf.fit(np.array(X), np.array(y))
-        return clf
-    except Exception:
-        return None
+    if len(candles) < 200: return 0.5
+    
+    # حساب الزخم
+    ret1 = (candles[-1]["close"] - candles[-2]["close"]) / candles[-2]["close"]
+    ret3 = (candles[-1]["close"] - candles[-4]["close"]) / candles[-4]["close"]
+    
+    # دمج العوامل (OFI + الزخم)
+    score = (ofi * 0.5) + (ret1 * 100 * 0.3) + (ret3 * 100 * 0.2)
+    
+    # تحويل إلى احتمال (Sigmoid)
+    prob = 1 / (1 + math.exp(-score * 10))
+    return prob
 
 # ==========================================
 # 6. القرار النهائي (هدف 10% ورافعة 10x)
@@ -274,14 +269,7 @@ async def api_decision():
     deriv = await _get_derivatives_data()
     ofi = await _get_orderbook_imbalance()
     
-    ai_model = _train_ai_model(candles, deriv, ofi)
-    ai_prob = 0.5
-    if ai_model:
-        ret1 = (candles[-1]["close"] - candles[-2]["close"]) / candles[-2]["close"]
-        ret3 = (candles[-1]["close"] - candles[-4]["close"]) / candles[-4]["close"]
-        ret5 = (candles[-1]["close"] - candles[-6]["close"]) / candles[-6]["close"]
-        features = np.array([[ret1, ret3, ret5, ofi, deriv.get("funding_rate_pct", 0), deriv.get("long_ratio", 0.5)]])
-        ai_prob = ai_model.predict_proba(features)[0][1]
+    ai_prob = _train_ai_model(candles, deriv, ofi)
     
     side = "WAIT"
     reason = "انتظر — لا توجد إشارة واضحة"
