@@ -27,19 +27,16 @@ BYBIT = "https://api.bybit.com"
 INTERVALS = {"1m": "1", "3m": "3", "5m": "5", "15m": "15", "30m": "30", "1h": "60", "4h": "240"}
 INTERVAL_MS = {"1m": 60_000, "3m": 180_000, "5m": 300_000, "15m": 900_000, "30m": 1_800_000, "1h": 3_600_000, "4h": 14_400_000}
 
-EVAL_EVERY_SEC = int(os.getenv("EVAL_EVERY_SEC", "1200"))
-HISTORY_CANDLES = int(os.getenv("HISTORY_CANDLES", "5000"))
-
 STATES = {h: model.new_state(h) for h in model.HORIZONS}
 _cache = {}
 
 # ==========================================
-# 1. إدارة التعلم الذاتي والبيانات (بدون حد أقصى)
+# 1. نظام السجلات والتعلم الذاتي
 # ==========================================
 LEARNING_DATA = {
     "win1": 0, "loss1": 0, "win2": 0, "loss2": 0, 
-    "weight1": 1.0, "weight2": 1.0,
-    "history1": [], "history2": []
+    "history1": [], "history2": [],
+    "last_trade_time1": 0, "last_trade_time2": 0
 }
 
 def _load_learning():
@@ -53,46 +50,35 @@ def _load_learning():
 def _save_learning():
     try:
         DATA_DIR.mkdir(exist_ok=True)
-        # نحفظ كل شيء بدون قص
         LEARN_FILE.write_text(json.dumps(LEARNING_DATA, ensure_ascii=False, indent=2))
     except Exception:
         pass
 
 def _log_prediction(window_id, side, entry, tp, sl, reason):
     global LEARNING_DATA
+    # نأخذ وقت الانتهاء (10 دقائق من الآن)
+    expire_time = int(time.time()) + 600 
+    
     record = {
+        "id": f"{window_id}_{int(time.time())}",
         "time": int(time.time()),
+        "expire_time": expire_time,
         "side": side,
         "entry": entry,
         "tp": tp,
         "sl": sl,
         "reason": reason,
-        "result": "pending"
+        "result": "pending",
+        "close_price": None
     }
     key = f"history{window_id}"
-    # لا نحذف أي شيء، نضيف فقط
     LEARNING_DATA[key].insert(0, record) 
+    LEARNING_DATA[f"last_trade_time{window_id}"] = int(time.time())
     _save_learning()
 
 # ==========================================
 # 2. دوال مساعدة
 # ==========================================
-def _load_state():
-    try:
-        saved = json.loads(STATE_FILE.read_text())
-        for h in model.HORIZONS:
-            if str(h) in saved:
-                STATES[h].update(saved[str(h)])
-    except Exception:
-        pass
-
-def _save_state():
-    try:
-        DATA_DIR.mkdir(exist_ok=True)
-        STATE_FILE.write_text(json.dumps({str(h): s for h, s in STATES.items()}))
-    except Exception:
-        pass
-
 def _row_to_candle(row, step_ms):
     return {
         "time": int(int(row[0]) // 1000), "open": float(row[1]), "high": float(row[2]),
@@ -145,7 +131,7 @@ def closed_only(candles, interval="1m"):
     return [c for c in candles if c["time"] + sec <= now]
 
 # ==========================================
-# 3. الخلفية (تحديث السجل وتحليل النتائج)
+# 3. الخلفية: حلقة تقييم النتائج بعد 10 دقائق
 # ==========================================
 async def learning_loop():
     await asyncio.sleep(15)
@@ -154,28 +140,29 @@ async def learning_loop():
             candles_1m = closed_only(await fetch_candles("1m", 50), "1m")
             if len(candles_1m) > 10:
                 current_price = candles_1m[-1]["close"]
+                now_ts = int(time.time())
+                
                 for w_id in [1, 2]:
                     key = f"history{w_id}"
                     win_key = f"win{w_id}"
                     loss_key = f"loss{w_id}"
-                    weight_key = f"weight{w_id}"
                     
                     for record in LEARNING_DATA[key]:
-                        if record["result"] == "pending":
-                            if time.time() - record["time"] > (15*60 if w_id==1 else 30*60):
-                                hit = False
-                                if record["side"] == "BUY":
-                                    hit = current_price >= record["tp"] or (current_price > record["entry"] and current_price < record["sl"])
-                                else:
-                                    hit = current_price <= record["tp"] or (current_price < record["entry"] and current_price > record["sl"])
-                                
-                                record["result"] = "win" if hit else "loss"
-                                if hit:
-                                    LEARNING_DATA[win_key] += 1
-                                    LEARNING_DATA[weight_key] = min(1.5, LEARNING_DATA[weight_key] + 0.05)
-                                else:
-                                    LEARNING_DATA[loss_key] += 1
-                                    LEARNING_DATA[weight_key] = max(0.5, LEARNING_DATA[weight_key] - 0.05)
+                        if record["result"] == "pending" and now_ts >= record["expire_time"]:
+                            # حان وقت التقييم
+                            is_win = False
+                            if record["side"] == "BUY":
+                                is_win = current_price >= record["tp"]
+                            else:
+                                is_win = current_price <= record["tp"]
+                            
+                            record["result"] = "win" if is_win else "loss"
+                            record["close_price"] = current_price
+                            
+                            if is_win:
+                                LEARNING_DATA[win_key] += 1
+                            else:
+                                LEARNING_DATA[loss_key] += 1
             _save_learning()
         except Exception as exc:
             print("learning_loop error:", exc)
@@ -183,14 +170,13 @@ async def learning_loop():
 
 @asynccontextmanager
 async def lifespan(app):
-    _load_state()
     _load_learning()
     tasks = [asyncio.create_task(learning_loop())]
     yield
     for t in tasks:
         t.cancel()
 
-app = FastAPI(title="AI Signal Hunter", version="4.1", lifespan=lifespan)
+app = FastAPI(title="AI Signal Hunter", version="5.0", lifespan=lifespan)
 if STATIC_DIR.is_dir():
     app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
 
@@ -223,9 +209,6 @@ async def _get_orderbook_imbalance() -> float:
     except Exception:
         return 0
 
-# ==========================================
-# 5. دوال القرار
-# ==========================================
 def _calc_trade_params(price, side, capital=100.0, leverage=10.0):
     position_size = capital * leverage
     tp_pct = 10.0 / leverage 
@@ -243,6 +226,9 @@ def _calc_trade_params(price, side, capital=100.0, leverage=10.0):
     
     return {"entry": round(price, 2), "tp": round(tp, 2), "sl": round(sl, 2), "profit_usd": round(profit_usd, 2), "loss_usd": round(loss_usd, 2)}
 
+# ==========================================
+# 5. قرارات الشراء (مع قيود الزمن)
+# ==========================================
 @app.get("/api/decision1")
 async def api_decision1():
     try:
@@ -254,29 +240,35 @@ async def api_decision1():
     price = float(candles[-1]["close"])
     ofi = await _get_orderbook_imbalance()
     
+    # شروط صارمة: نحتاج زخماً وسيولة
     ret1 = (candles[-1]["close"] - candles[-2]["close"]) / candles[-2]["close"]
     ret3 = (candles[-1]["close"] - candles[-4]["close"]) / candles[-4]["close"]
     score = (ofi * 0.5) + (ret1 * 100 * 0.3) + (ret3 * 100 * 0.2)
     ai_prob = 1 / (1 + math.exp(-score * 10))
 
-    threshold = 0.58 * LEARNING_DATA["weight1"] 
+    # منع تكرار الصفقات السريعة
+    time_since_last = time.time() - LEARNING_DATA["last_trade_time1"]
     
     side = "WAIT"
-    reason = "انتظار — لا توجد إشارة قوية"
-    if ai_prob > threshold and ofi > 0.05:
+    reason = "انتظار — جودة الإشارة منخفضة"
+    
+    # شروط صارمة: AI > 65%، سيولة > 0.2
+    if ai_prob > 0.65 and ofi > 0.2 and time_since_last > 600:
         side = "BUY"
-        reason = f"شراء (AI: {round(ai_prob*100)}% + سيولة)"
-    elif ai_prob < (1-threshold) and ofi < -0.05:
+        reason = f"إشارة قوية (AI: {round(ai_prob*100)}% + سيولة عالية)"
+    elif ai_prob < 0.35 and ofi < -0.2 and time_since_last > 600:
         side = "SELL"
-        reason = f"بيع (AI: {round((1-ai_prob)*100)}% + سيولة)"
+        reason = f"إشارة قوية (AI: {round((1-ai_prob)*100)}% + سيولة عالية)"
+    elif time_since_last <= 600 and ai_prob > 0.65:
+        reason = "انتظار — لدينا صفقة نشطة بالفعل (مهلة 10 دقائق)"
 
     if side == "WAIT":
-        return {"price": round(price, 2), "side": "WAIT", "reason": reason, "ai_prob": round(ai_prob*100, 1), "ofi": ofi, "learning": LEARNING_DATA}
+        return {"price": round(price, 2), "side": "WAIT", "reason": reason, "learning": LEARNING_DATA}
 
     trade = _calc_trade_params(price, side)
     _log_prediction(1, side, trade["entry"], trade["tp"], trade["sl"], reason)
     
-    return {"price": round(price, 2), "side": side, "reason": reason, "ai_prob": round(ai_prob*100, 1), "ofi": ofi, "learning": LEARNING_DATA, **trade}
+    return {"price": round(price, 2), "side": side, "reason": reason, "learning": LEARNING_DATA, **trade}
 
 @app.get("/api/decision2")
 async def api_decision2():
@@ -294,17 +286,19 @@ async def api_decision2():
     c_last = c1[-1]
     c_prev = c1[-2]
 
-    margin = 10.0 * LEARNING_DATA["weight2"] 
+    # منع تكرار الصفقات
+    time_since_last = time.time() - LEARNING_DATA["last_trade_time2"]
     
     side = "WAIT"
-    reason = "انتظر — السعر لم يكسر خط الاتجاه"
+    reason = "انتظر — لم يتم كسر الاتجاه بقوة"
     
-    if c_last["close"] > trend_line + margin and c_prev["close"] > trend_line:
+    # شروط الكسر الصاعد (مع هامش أمان 15 نقطة)
+    if c_last["close"] > trend_line + 15 and c_prev["close"] > trend_line and time_since_last > 600:
         side = "BUY"
-        reason = f"كسر صاعد (السعر فوق خط 15د)"
-    elif c_last["close"] < trend_line - margin and c_prev["close"] < trend_line:
+        reason = f"كسر صاعد مؤكد (فوق خط 15د)"
+    elif c_last["close"] < trend_line - 15 and c_prev["close"] < trend_line and time_since_last > 600:
         side = "SELL"
-        reason = f"كسر هابط (السعر تحت خط 15د)"
+        reason = f"كسر هابط مؤكد (تحت خط 15د)"
 
     if side == "WAIT":
         return {"price": round(price, 2), "side": "WAIT", "reason": reason, "trend_line": round(trend_line, 2), "learning": LEARNING_DATA}
@@ -314,7 +308,6 @@ async def api_decision2():
     
     return {"price": round(price, 2), "side": side, "reason": reason, "trend_line": round(trend_line, 2), "learning": LEARNING_DATA, **trade}
 
-# مسار جديد لجلب السجلات الكاملة
 @app.get("/api/logs")
 def get_logs():
     return {
