@@ -30,7 +30,7 @@ STATES = {h: model.new_state(h) for h in model.HORIZONS}
 _cache = {}
 
 # ==========================================
-# 1. نظام السجلات والتعلم الذاتي
+# 1. نظام السجلات
 # ==========================================
 LEARNING_DATA = {
     "win1": 0, "loss1": 0, "win2": 0, "loss2": 0, 
@@ -128,7 +128,7 @@ def closed_only(candles, interval="1m"):
     return [c for c in candles if c["time"] + sec <= now]
 
 # ==========================================
-# 3. دوال التحقق التاريخي (Backtesting)
+# 3. التحقق التاريخي للنافذة الأولى (AI)
 # ==========================================
 def calc_historical_winrate_1m(candles, current_ofi):
     if len(candles) < 100: return 0.5
@@ -147,21 +147,8 @@ def calc_historical_winrate_1m(candles, current_ofi):
             total += 1
     return wins / total if total > 0 else 0.5
 
-def calc_historical_winrate_2(c15):
-    if len(c15) < 50: return 0.5
-    wins, total = 0, 0
-    for i in range(20, len(c15)-10):
-        trend_line = sum([c15[j]["close"] for j in range(i-20, i)]) / 20
-        if c15[i]["close"] > trend_line + 15:
-            future_close = c15[i+10]["close"]
-            tp = c15[i]["close"] * 1.01
-            if future_close >= tp:
-                wins += 1
-            total += 1
-    return wins / total if total > 0 else 0.5
-
 # ==========================================
-# 4. الخلفية: حلقة تقييم النتائج
+# 4. الخلفية
 # ==========================================
 async def learning_loop():
     await asyncio.sleep(15)
@@ -193,7 +180,7 @@ async def lifespan(app):
     for t in tasks:
         t.cancel()
 
-app = FastAPI(title="AI Signal Hunter", version="6.0", lifespan=lifespan)
+app = FastAPI(title="AI Signal Hunter", version="7.0", lifespan=lifespan)
 if STATIC_DIR.is_dir():
     app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
 
@@ -243,7 +230,6 @@ async def api_decision1():
 
     price = float(candles[-1]["close"])
     ofi = await _get_orderbook_imbalance()
-    
     hist_winrate = calc_historical_winrate_1m(candles, ofi)
     
     ret1 = (candles[-1]["close"] - candles[-2]["close"]) / candles[-2]["close"]
@@ -252,7 +238,6 @@ async def api_decision1():
     ai_prob = 1 / (1 + math.exp(-score * 10))
 
     time_since_last = time.time() - LEARNING_DATA["last_trade_time1"]
-    
     side = "WAIT"
     reason = "انتظار — جودة الإشارة منخفضة"
     
@@ -281,43 +266,56 @@ async def api_decision1():
 @app.get("/api/decision2")
 async def api_decision2():
     try:
-        c15 = closed_only(await fetch_candles("15m", 500, ttl=60), "15m")
+        c15 = closed_only(await fetch_candles("15m", 100, ttl=30), "15m")
         c1 = closed_only(await fetch_candles("1m", 100, ttl=5), "1m")
-        if len(c15) < 100 or len(c1) < 5: raise Exception("Not enough candles")
+        if len(c15) < 20 or len(c1) < 10: raise Exception("Not enough candles")
     except Exception as exc:
         raise HTTPException(502, f"Error: {exc}")
 
     price = float(c1[-1]["close"])
+    closes_15 = [c["close"] for c in c15[-20:]]
+    trend_line = sum(closes_15) / len(closes_15)
     
-    hist_winrate = calc_historical_winrate_2(c15)
+    atr = 0
+    for i in range(1, 15):
+        atr += max(c1[-i]["high"] - c1[-i]["low"], 
+                   abs(c1[-i]["high"] - c1[-i-1]["close"]), 
+                   abs(c1[-i]["low"] - c1[-i-1]["close"]))
+    atr = atr / 14 
     
-    trend_line = sum([c["close"] for c in c15[-20:]]) / 20
     c_last = c1[-1]
     c_prev = c1[-2]
-
-    time_since_last = time.time() - LEARNING_DATA["last_trade_time2"]
-    side = "WAIT"
-    reason = "انتظر — لم يكسر الاتجاه بقوة"
     
-    if c_last["close"] > trend_line + 15 and c_prev["close"] > trend_line and time_since_last > 600:
-        if hist_winrate >= 0.6:
-            side = "BUY"
-            reason = f"كسر صاعد مؤكد (تاريخياً: {round(hist_winrate*100)}%)"
-        else:
-            reason = f"تم رفض الكسر الصاعد (التاريخ: {round(hist_winrate*100)}% فقط)"
-            
-    elif c_last["close"] < trend_line - 15 and c_prev["close"] < trend_line and time_since_last > 600:
-        if hist_winrate >= 0.6:
-            side = "SELL"
-            reason = f"كسر هابط مؤكد (تاريخياً: {round(hist_winrate*100)}%)"
-        else:
-            reason = f"تم رفض الكسر الهابط (التاريخ: {round(hist_winrate*100)}% فقط)"
-
+    # فلاتر التأكيد
+    avg_volume = sum([c["volume"] for c in c1[-20:-2]]) / 18
+    volume_ok = c_last["volume"] > (avg_volume * 1.2)
+    
+    body_size = abs(c_last["close"] - c_last["open"])
+    total_range = c_last["high"] - c_last["low"]
+    body_ratio = body_size / total_range if total_range > 0 else 0
+    body_ok = body_ratio > 0.5
+    
+    buffer = max(15, atr * 0.5)
+    time_since_last = time.time() - LEARNING_DATA["last_trade_time2"]
+    
+    side = "WAIT"
+    reason = "انتظار — لم يكسر الاتجاه بشروط قوية"
+    
+    break_up = (c_last["close"] > trend_line + buffer and c_prev["close"] > trend_line and volume_ok and body_ok and time_since_last > 600)
+    break_down = (c_last["close"] < trend_line - buffer and c_prev["close"] < trend_line and volume_ok and body_ok and time_since_last > 600)
+    
+    if break_up:
+        side = "BUY"
+        reason = f"كسر صاعد مؤكد (فوق خط 15د + حجم + جسم قوي)"
+    elif break_down:
+        side = "SELL"
+        reason = f"كسر هابط مؤكد (تحت خط 15د + حجم + جسم قوي)"
+    
     if side == "WAIT":
         return {"price": round(price, 2), "side": "WAIT", "reason": reason, "trend_line": round(trend_line, 2), "learning": LEARNING_DATA}
 
     trade = _calc_trade_params(price, side)
-    _log_prediction(2, side, trade["entry"], trade["tp"], trade["sl"], reason, round(hist_winrate*100, 1))
+    _log_prediction(2, side, trade["entry"], trade["tp"], trade["sl"], reason, 0)
     
     return {"price": round(price, 2), "side": side, "reason": reason, "trend_line": round(trend_line, 2), "learning": LEARNING_DATA, **trade}
 
