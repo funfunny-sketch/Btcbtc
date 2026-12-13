@@ -39,9 +39,9 @@ h1{font-size:clamp(22px,3vw,32px);margin:0}h2{font-size:18px;margin:0 0 14px}.su
 @media(max-width:900px){.c3,.c6{grid-column:span 12}.chart{height:330px}.value{font-size:23px}.dp-grid{grid-template-columns:1fr}}
 </style></head>
 <body>
-<header><div><h1>AI Signal Hunter <span style="color:var(--blue)">₿</span></h1><div class="sub">نظام التحقق التاريخي المزدوج</div></div><div class="controls"><span class="pill"><span class="dot"></span> Bybit Futures</span><span class="pill" id="wsstate">جاري الاتصال...</span></div></header>
+<header><div><h1>AI Signal Hunter <span style="color:var(--blue)">₿</span></h1><div class="sub">نظام كسر الاتجاه والتحقق التاريخي</div></div><div class="controls"><span class="pill"><span class="dot"></span> Bybit Futures</span><span class="pill" id="wsstate">جاري الاتصال...</span></div></header>
 <main class="wrap">
-<div class="notice" style="margin-bottom:15px"><b>تنبيه:</b> النظام يرفض أي صفقة إذا كانت نسبة نجاحها التاريخية (آخر 15 يوماً) أقل من 60%. الهدف 10% والوقف 5%.</div>
+<div class="notice" style="margin-bottom:15px"><b>تنبيه:</b> النافذة الثانية ترفض الكسور الضعيفة (تتطلب حجم تداول مرتفع وجسم شمعة قوي). الهدف 10% والوقف 5%.</div>
 
 <div class="row">
 <div class="card c3"><div class="kicker">السعر الحالي</div><div class="value" id="price">—</div><div class="sub" id="priceTime">—</div></div>
@@ -64,7 +64,7 @@ h1{font-size:clamp(22px,3vw,32px);margin:0}h2{font-size:18px;margin:0 0 14px}.su
 </div>
 
 <div class="card c12 dp wait" id="dp-panel2">
-  <div class="dp-title">📈 النافذة 2: كسر خط الترند (15د) + تحقق تاريخي</div>
+  <div class="dp-title">📈 النافذة 2: كسر خط الترند (15د) - فلاتر صارمة</div>
   <div class="dp-verdict" id="dp-verdict2">جاري التحليل...</div>
   <div id="dp-reason2" class="small" style="font-size:14px; color:var(--gold); margin-bottom:15px;"></div>
   <div class="dp-grid" id="dp-body2" style="display:none;">
@@ -132,13 +132,12 @@ function renderLog(history, containerId) {
         $(containerId).innerHTML = '<div class="small" style="padding:10px;">لا توجد تنبؤات بعد.</div>';
         return;
     }
-    let html = `<table class="log-table"><thead><tr><th>الوقت</th><th>الاتجاه</th><th>الدخول</th><th>تاريخياً</th><th>النتيجة</th><th>الربح</th></tr></thead><tbody>`;
+    let html = `<table class="log-table"><thead><tr><th>الوقت</th><th>الاتجاه</th><th>الدخول</th><th>النتيجة</th><th>الربح</th></tr></thead><tbody>`;
     history.forEach(h => { 
         let res = h.result === 'win' ? '<span class="status-win">نجح</span>' : h.result === 'loss' ? '<span class="status-loss">فشل</span>' : '<span class="status-pending">معلق</span>';
         let profit = h.result === 'win' ? '<span class="green">+10%</span>' : h.result === 'loss' ? '<span class="red">-5%</span>' : '—';
-        let hw = h.hist_win_rate ? h.hist_win_rate + '%' : '—';
         let time = new Date(h.time * 1000).toLocaleString('ar', {hour: '2-digit', minute:'2-digit'});
-        html += `<tr><td>${time}</td><td>${h.side}</td><td>${fmt(h.entry)}</td><td class="gold">${hw}</td><td>${res}</td><td>${profit}</td></tr>`;
+        html += `<tr><td>${time}</td><td>${h.side}</td><td>${fmt(h.entry)}</td><td>${res}</td><td>${profit}</td></tr>`;
     });
     html += `</tbody></table>`;
     $(containerId).innerHTML = html;
