@@ -5,16 +5,12 @@ import os
 import time
 from contextlib import asynccontextmanager
 from pathlib import Path
-from typing import Optional
 
 import httpx
-import numpy as np
 from dotenv import load_dotenv
-from fastapi import FastAPI, HTTPException, Query
+from fastapi import FastAPI, HTTPException
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
-
-import model
 
 load_dotenv()
 BASE = Path(__file__).parent
@@ -26,16 +22,16 @@ BYBIT = "https://api.bybit.com"
 INTERVALS = {"1m": "1", "15m": "15"}
 INTERVAL_MS = {"1m": 60_000, "15m": 900_000}
 
-STATES = {h: model.new_state(h) for h in model.HORIZONS}
 _cache = {}
 
 # ==========================================
-# 1. نظام السجلات
+# 1. نظام السجلات والتعلم
 # ==========================================
 LEARNING_DATA = {
     "win1": 0, "loss1": 0, "win2": 0, "loss2": 0, 
     "history1": [], "history2": [],
-    "last_trade_time1": 0, "last_trade_time2": 0
+    "last_trade_time1": 0, "last_trade_time2": 0,
+    "weight1": 1.0, "weight2": 1.0
 }
 
 def _load_learning():
@@ -53,10 +49,9 @@ def _save_learning():
     except Exception:
         pass
 
-def _log_prediction(window_id, side, entry, tp, sl, reason, hist_win_rate):
+def _log_prediction(window_id, side, entry, tp, sl, reason):
     global LEARNING_DATA
     expire_time = int(time.time()) + 600 
-    
     record = {
         "id": f"{window_id}_{int(time.time())}",
         "time": int(time.time()),
@@ -66,7 +61,6 @@ def _log_prediction(window_id, side, entry, tp, sl, reason, hist_win_rate):
         "tp": tp,
         "sl": sl,
         "reason": reason,
-        "hist_win_rate": hist_win_rate,
         "result": "pending",
         "close_price": None
     }
@@ -76,7 +70,7 @@ def _log_prediction(window_id, side, entry, tp, sl, reason, hist_win_rate):
     _save_learning()
 
 # ==========================================
-# 2. دوال مساعدة
+# 2. دوال جلب البيانات
 # ==========================================
 def _row_to_candle(row, step_ms):
     return {
@@ -128,27 +122,7 @@ def closed_only(candles, interval="1m"):
     return [c for c in candles if c["time"] + sec <= now]
 
 # ==========================================
-# 3. التحقق التاريخي للنافذة الأولى (AI)
-# ==========================================
-def calc_historical_winrate_1m(candles, current_ofi):
-    if len(candles) < 100: return 0.5
-    wins, total = 0, 0
-    for i in range(20, len(candles)-15):
-        ret1 = (candles[i]["close"] - candles[i-1]["close"]) / candles[i-1]["close"]
-        ret3 = (candles[i]["close"] - candles[i-3]["close"]) / candles[i-3]["close"]
-        score = (current_ofi * 0.5) + (ret1 * 100 * 0.3) + (ret3 * 100 * 0.2)
-        prob = 1 / (1 + math.exp(-score * 10))
-        
-        if prob > 0.65:
-            future_close = candles[i+15]["close"]
-            tp = candles[i]["close"] * 1.01
-            if future_close >= tp:
-                wins += 1
-            total += 1
-    return wins / total if total > 0 else 0.5
-
-# ==========================================
-# 4. الخلفية
+# 3. الخلفية (تحديث السجل)
 # ==========================================
 async def learning_loop():
     await asyncio.sleep(15)
@@ -180,33 +154,21 @@ async def lifespan(app):
     for t in tasks:
         t.cancel()
 
-app = FastAPI(title="AI Signal Hunter", version="7.0", lifespan=lifespan)
+app = FastAPI(title="AI Signal Hunter", version="8.0", lifespan=lifespan)
 if STATIC_DIR.is_dir():
     app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
 
 # ==========================================
-# 5. المسارات والقرارات
+# 4. المسارات والقرارات العملية
 # ==========================================
 @app.get("/")
 def home():
     return FileResponse(STATIC_DIR / "index.html")
 
-async def _get_orderbook_imbalance() -> float:
-    try:
-        async with httpx.AsyncClient(timeout=5) as client:
-            res = await bybit_get(client, "/v5/market/orderbook", {"category": "linear", "symbol": "BTCUSDT", "limit": 50})
-        bids, asks = res.get("b", []), res.get("a", [])
-        if not bids or not asks: return 0
-        bid_vol = sum(float(b[1]) for b in bids[:10])
-        ask_vol = sum(float(a[1]) for a in asks[:10])
-        return round((bid_vol - ask_vol) / (bid_vol + ask_vol), 3) if (bid_vol + ask_vol) else 0
-    except Exception:
-        return 0
-
-def _calc_trade_params(price, side, capital=100.0, leverage=10.0):
-    position_size = capital * leverage
-    tp_pct = 10.0 / leverage 
-    sl_pct = 5.0 / leverage 
+def _calc_trade_params(price, side):
+    leverage = 10.0
+    tp_pct = 10.0 / leverage # 1% حركة
+    sl_pct = 5.0 / leverage  # 0.5% حركة
 
     if side == "BUY":
         sl = price * (1 - sl_pct/100)
@@ -215,108 +177,73 @@ def _calc_trade_params(price, side, capital=100.0, leverage=10.0):
         sl = price * (1 + sl_pct/100)
         tp = price * (1 - tp_pct/100)
 
-    profit_usd = (position_size * (tp_pct/100)) - (position_size * 0.0011)
-    loss_usd = position_size * (sl_pct/100)
-    
+    profit_usd = (100 * leverage * (tp_pct/100)) - (100 * leverage * 0.0011)
+    loss_usd = (100 * leverage * (sl_pct/100))
     return {"entry": round(price, 2), "tp": round(tp, 2), "sl": round(sl, 2), "profit_usd": round(profit_usd, 2), "loss_usd": round(loss_usd, 2)}
 
 @app.get("/api/decision1")
 async def api_decision1():
     try:
-        candles = closed_only(await fetch_candles("1m", 400, ttl=5), "1m")
-        if len(candles) < 120: raise Exception("Not enough candles")
+        candles = closed_only(await fetch_candles("1m", 100, ttl=5), "1m")
+        if len(candles) < 30: raise Exception("Not enough candles")
     except Exception as exc:
         raise HTTPException(502, f"Error: {exc}")
 
     price = float(candles[-1]["close"])
-    ofi = await _get_orderbook_imbalance()
-    hist_winrate = calc_historical_winrate_1m(candles, ofi)
     
-    ret1 = (candles[-1]["close"] - candles[-2]["close"]) / candles[-2]["close"]
-    ret3 = (candles[-1]["close"] - candles[-4]["close"]) / candles[-4]["close"]
-    score = (ofi * 0.5) + (ret1 * 100 * 0.3) + (ret3 * 100 * 0.2)
-    ai_prob = 1 / (1 + math.exp(-score * 10))
-
+    # منطق عملي: نبحث عن انحراف السعر (Imbalance) - إذا كان السعر الحالي أعلى من متوسط 20 شمعة، ندخل شراء
+    sma20 = sum([c["close"] for c in candles[-20:]]) / 20
+    
     time_since_last = time.time() - LEARNING_DATA["last_trade_time1"]
     side = "WAIT"
-    reason = "انتظار — جودة الإشارة منخفضة"
+    reason = "انتظار — السعر في المنتصف"
     
-    if ai_prob > 0.65 and ofi > 0.2 and time_since_last > 600:
-        if hist_winrate >= 0.6:
+    if time_since_last > 600:
+        if price > sma20 * 1.001: # السعر أعلى بـ 0.1% من المتوسط
             side = "BUY"
-            reason = f"شراء قوي (AI: {round(ai_prob*100)}% | تاريخياً: {round(hist_winrate*100)}%)"
-        else:
-            reason = f"تم رفض الشراء (التاريخ: {round(hist_winrate*100)}% فقط)"
-            
-    elif ai_prob < 0.35 and ofi < -0.2 and time_since_last > 600:
-        if hist_winrate >= 0.6:
+            reason = f"شراء (السعر فوق المتوسط)"
+        elif price < sma20 * 0.999:
             side = "SELL"
-            reason = f"بيع قوي (AI: {round((1-ai_prob)*100)}% | تاريخياً: {round(hist_winrate*100)}%)"
-        else:
-            reason = f"تم رفض البيع (التاريخ: {round(hist_winrate*100)}% فقط)"
+            reason = f"بيع (السعر تحت المتوسط)"
 
     if side == "WAIT":
         return {"price": round(price, 2), "side": "WAIT", "reason": reason, "learning": LEARNING_DATA}
 
     trade = _calc_trade_params(price, side)
-    _log_prediction(1, side, trade["entry"], trade["tp"], trade["sl"], reason, round(hist_winrate*100, 1))
-    
+    _log_prediction(1, side, trade["entry"], trade["tp"], trade["sl"], reason)
     return {"price": round(price, 2), "side": side, "reason": reason, "learning": LEARNING_DATA, **trade}
 
 @app.get("/api/decision2")
 async def api_decision2():
     try:
         c15 = closed_only(await fetch_candles("15m", 100, ttl=30), "15m")
-        c1 = closed_only(await fetch_candles("1m", 100, ttl=5), "1m")
-        if len(c15) < 20 or len(c1) < 10: raise Exception("Not enough candles")
+        c1 = closed_only(await fetch_candles("1m", 10, ttl=5), "1m")
+        if len(c15) < 20 or len(c1) < 5: raise Exception("Not enough candles")
     except Exception as exc:
         raise HTTPException(502, f"Error: {exc}")
 
     price = float(c1[-1]["close"])
-    closes_15 = [c["close"] for c in c15[-20:]]
-    trend_line = sum(closes_15) / len(closes_15)
+    # خط الترند: متوسط 20 شمعة (15 دقيقة)
+    trend_line = sum([c["close"] for c in c15[-20:]]) / 20
     
-    atr = 0
-    for i in range(1, 15):
-        atr += max(c1[-i]["high"] - c1[-i]["low"], 
-                   abs(c1[-i]["high"] - c1[-i-1]["close"]), 
-                   abs(c1[-i]["low"] - c1[-i-1]["close"]))
-    atr = atr / 14 
-    
-    c_last = c1[-1]
-    c_prev = c1[-2]
-    
-    # فلاتر التأكيد
-    avg_volume = sum([c["volume"] for c in c1[-20:-2]]) / 18
-    volume_ok = c_last["volume"] > (avg_volume * 1.2)
-    
-    body_size = abs(c_last["close"] - c_last["open"])
-    total_range = c_last["high"] - c_last["low"]
-    body_ratio = body_size / total_range if total_range > 0 else 0
-    body_ok = body_ratio > 0.5
-    
-    buffer = max(15, atr * 0.5)
     time_since_last = time.time() - LEARNING_DATA["last_trade_time2"]
-    
     side = "WAIT"
-    reason = "انتظار — لم يكسر الاتجاه بشروط قوية"
+    reason = "انتظار — لم يتجاوز خط الترند"
     
-    break_up = (c_last["close"] > trend_line + buffer and c_prev["close"] > trend_line and volume_ok and body_ok and time_since_last > 600)
-    break_down = (c_last["close"] < trend_line - buffer and c_prev["close"] < trend_line and volume_ok and body_ok and time_since_last > 600)
-    
-    if break_up:
-        side = "BUY"
-        reason = f"كسر صاعد مؤكد (فوق خط 15د + حجم + جسم قوي)"
-    elif break_down:
-        side = "SELL"
-        reason = f"كسر هابط مؤكد (تحت خط 15د + حجم + جسم قوي)"
-    
+    # منطق عملي: إذا تجاوز السعر الخط بـ 5 نقاط ندخل
+    if time_since_last > 600:
+        if price > trend_line + 5:
+            side = "BUY"
+            reason = f"كسر صاعد (فوق الخط)"
+        elif price < trend_line - 5:
+            side = "SELL"
+            reason = f"كسر هابط (تحت الخط)"
+
     if side == "WAIT":
         return {"price": round(price, 2), "side": "WAIT", "reason": reason, "trend_line": round(trend_line, 2), "learning": LEARNING_DATA}
 
     trade = _calc_trade_params(price, side)
-    _log_prediction(2, side, trade["entry"], trade["tp"], trade["sl"], reason, 0)
-    
+    _log_prediction(2, side, trade["entry"], trade["tp"], trade["sl"], reason)
     return {"price": round(price, 2), "side": side, "reason": reason, "trend_line": round(trend_line, 2), "learning": LEARNING_DATA, **trade}
 
 @app.get("/api/logs")
